@@ -135,7 +135,7 @@ jobs:
         run: |
           $ver = "${{ steps.version.outputs.version }}"
           $outDir = "build/bin/x64/Release"
-          $stageDir = "dist/Orion-v$ver-x64"
+          $stageDir = "dist/SherSploitt-v$ver-x64"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
           Copy-Item "$outDir/Module.dll" "$stageDir/Module.dll"
@@ -162,7 +162,7 @@ jobs:
           }
           $hashes | Out-File -FilePath "$stageDir/SHA256SUMS.txt" -Encoding ascii
 
-          Compress-Archive -Path "$stageDir/*" -DestinationPath "dist/Orion-v$ver-x64.zip" -Force
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "dist/SherSploitt-v$ver-x64.zip" -Force
           Copy-Item "$stageDir/Module.dll" "dist/Module.dll"
           if (Test-Path "$stageDir/Module.dll.sig") {
             Copy-Item "$stageDir/Module.dll.sig" "dist/Module.dll.sig"
@@ -188,13 +188,13 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Orion-v${{ steps.version.outputs.version }}-x64
+          name: SherSploitt-v${{ steps.version.outputs.version }}-x64
           path: |
             dist/Module.dll
             dist/Module.dll.sig
             dist/decompiler.exe
             dist/Tovek-LICENSE.txt
-            dist/Orion-v${{ steps.version.outputs.version }}-x64.zip
+            dist/SherSploitt-v${{ steps.version.outputs.version }}-x64.zip
             dist/SHA256SUMS.txt
           retention-days: 30
 
@@ -258,7 +258,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: Orion ${{ steps.version.outputs.tag }}
+          name: SherSploitt ${{ steps.version.outputs.tag }}
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
           make_latest: true
@@ -267,5 +267,5 @@ jobs:
             dist/Module.dll.sig
             dist/decompiler.exe
             dist/Tovek-LICENSE.txt
-            dist/Orion-v${{ steps.version.outputs.version }}-x64.zip
+            dist/SherSploitt-v${{ steps.version.outputs.version }}-x64.zip
             dist/SHA256SUMS.txt
