@@ -249,6 +249,7 @@
     <ClInclude Include="src\renderer\ui\solar_icons.hpp" />
     <ClInclude Include="src\renderer\ui\explorer_scan.hpp" />
     <ClInclude Include="src\renderer\ui\monaco_host.hpp" />
+    <ClInclude Include="src\renderer\splash_audio.hpp" />
     <ClInclude Include="src\renderer\ui\ui.hpp" />
     <ClInclude Include="src\utils\utils.hpp" />
     <ClInclude Include="third_party\cpp-httplib\httplib.h" />
