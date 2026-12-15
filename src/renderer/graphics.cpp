@@ -31,6 +31,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 #pragma comment(lib, "winmm.lib")
 
@@ -729,8 +730,12 @@ inline const unsigned char* b64_decode_table()
 std::vector<unsigned char> decode_splash_wav()
 {
     const unsigned char* table = b64_decode_table();
-    const char* src = kSplashWavBase64;
-    const size_t src_len = std::strlen(src);
+    std::string joined;
+    joined.reserve(kSplashWavChunkCount * 12001);
+    for (size_t chunk = 0; chunk < kSplashWavChunkCount; ++chunk)
+        joined.append(kSplashWavChunks[chunk]);
+    const char* src = joined.c_str();
+    const size_t src_len = joined.size();
 
     std::vector<unsigned char> out;
     out.reserve(kSplashWavRawSize);
