@@ -1440,6 +1440,12 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     }
     // ─────────────────────────────────────────────────────────────────────────
 
+    // Fetched before Render(): after it the frame counter has moved on and asking
+    // ImGui for a per-frame draw list would reset it. The welcome splash lives on
+    // this list and has its own fade, so the panel fade below must skip it (the
+    // panel alpha is 0 while the menu is closed and would hide the splash).
+    const ImDrawList* splash_list = ImGui::GetForegroundDrawList(ImGui::GetMainViewport());
+
     ImGui::Render();
 
     // Global fade: scale every vertex's alpha by the panel's eased opacity.
@@ -1452,8 +1458,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         {
             ImDrawList* list = draw_data->CmdLists[list_index];
             // Notifications stay visible even while the main UI panel is
-            // hidden/faded out.
-            if (ImGui::IsNotificationDrawList(list))
+            // hidden/faded out; so does the welcome splash (own fade).
+            if (list == splash_list || ImGui::IsNotificationDrawList(list))
                 continue;
             // Only the main panel (##orion_root) fades with ui_alpha. Everything
             // else — background/foreground drawing lists, notifications, popups,
