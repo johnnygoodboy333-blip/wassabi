@@ -8,6 +8,7 @@
 #include "core/globals.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/module_info.hpp"
+#include "core/saveinstance_config.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "core/updater/updater.hpp"
 #include "renderer/anti_afk.hpp"
@@ -3918,7 +3919,8 @@ void module::core::graphics::ui::c_ui::draw()
                     const ImVec2 title_ts = bold_font->CalcTextSizeA(title_sz, FLT_MAX, 0.0f, "Settings");
                     sdl->AddText(bold_font, title_sz, ImVec2(x, y), kTextPrimary, "Settings");
                     y += title_ts.y + 2.0f * scale;
-                    sdl->AddText(ImVec2(x + 1.0f * scale, y), kTextMuted, "Overlay, libraries and emulator options");
+                    sdl->AddText(ImVec2(x + 1.0f * scale, y), kTextMuted,
+                                 "Overlay, libraries, saveinstance and emulator options");
                     y += GetFontSize() + 12.0f * scale;
 
                     const float card_pad = 18.0f * scale;
@@ -4130,6 +4132,395 @@ void module::core::graphics::ui::c_ui::draw()
                         }
 
                         y = top + rows * row_h + 8.0f * scale;
+                    }
+
+                    // SAVEINSTANCE
+                    section_label("SAVEINSTANCE");
+                    {
+                        static bool si_init = false;
+                        static SaveInstanceSettings::Config si_cfg;
+                        static char si_custom_name[128] = {};
+                        static char si_subfolder[128] = {};
+                        static char si_ignore_names[1024] = {};
+                        static char si_ignore_classes[1024] = {};
+                        static char si_skip_props[1024] = {};
+                        static char si_decompiler_flags[256] = {};
+                        static bool si_dirty = false;
+                        static std::chrono::steady_clock::time_point si_dirty_since{};
+
+                        auto si_copy_buf = [](char* dst, size_t cap, const std::string& src)
+                        { snprintf(dst, cap, "%s", src.c_str()); };
+                        auto si_sync_buffers = [&]()
+                        {
+                            si_copy_buf(si_custom_name, sizeof(si_custom_name), si_cfg.customFileName);
+                            si_copy_buf(si_subfolder, sizeof(si_subfolder), si_cfg.outputSubfolder);
+                            si_copy_buf(si_ignore_names, sizeof(si_ignore_names), si_cfg.ignoreNames);
+                            si_copy_buf(si_ignore_classes, sizeof(si_ignore_classes), si_cfg.ignoreClasses);
+                            si_copy_buf(si_skip_props, sizeof(si_skip_props), si_cfg.skipProperties);
+                            si_copy_buf(si_decompiler_flags, sizeof(si_decompiler_flags), si_cfg.decompilerFlags);
+                        };
+                        auto si_mark_dirty = [&]()
+                        {
+                            si_dirty = true;
+                            si_dirty_since = std::chrono::steady_clock::now();
+                        };
+                        auto si_flush_save = [&]()
+                        {
+                            si_cfg.customFileName = si_custom_name;
+                            si_cfg.outputSubfolder = si_subfolder;
+                            si_cfg.ignoreNames = si_ignore_names;
+                            si_cfg.ignoreClasses = si_ignore_classes;
+                            si_cfg.skipProperties = si_skip_props;
+                            si_cfg.decompilerFlags = si_decompiler_flags;
+                            SaveInstanceSettings::Store(si_cfg);
+                            si_cfg = SaveInstanceSettings::Get();
+                            si_sync_buffers();
+                            si_dirty = false;
+                        };
+
+                        if (!si_init)
+                        {
+                            si_cfg = SaveInstanceSettings::Get();
+                            si_sync_buffers();
+                            si_init = true;
+                        }
+
+                        auto si_apply_input_style = [&]()
+                        {
+                            PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                            PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
+                            PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.071f, 0.071f, 0.082f, 1.0f));
+                            PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.094f, 0.094f, 0.106f, 1.0f));
+                            PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.118f, 0.118f, 0.133f, 1.0f));
+                            PushStyleColor(ImGuiCol_Text, ImVec4(0.941f, 0.945f, 0.957f, 1.0f));
+                            PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.56f, 0.58f, 0.62f, 1.0f));
+                        };
+                        auto si_pop_input_style = [&]()
+                        {
+                            PopStyleColor(5);
+                            PopStyleVar(2);
+                        };
+
+                        auto si_input_row = [&](const char* id, const char* title, const char* desc, const char* hint,
+                                                char* buf, size_t buf_sz, std::string& target, float top,
+                                                bool last) -> bool
+                        {
+                            const float input_w = ImMin(220.0f * scale, (w - card_pad * 2.0f) * 0.48f);
+                            const float input_h = 30.0f * scale;
+                            const float clip_w = w - card_pad * 2.0f - input_w - 12.0f * scale;
+                            sdl->PushClipRect(
+                                ImVec2(x + card_pad, top + 6.0f * scale),
+                                ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale), top + row_h),
+                                true);
+                            sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
+                            sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextMuted, desc);
+                            sdl->PopClipRect();
+
+                            SetCursorScreenPos(ImVec2(x + w - card_pad - input_w, top + (row_h - input_h) * 0.5f));
+                            si_apply_input_style();
+                            SetNextItemWidth(input_w);
+                            const bool changed = InputTextWithHint(id, hint, buf, buf_sz);
+                            const bool committed = IsItemDeactivatedAfterEdit();
+                            si_pop_input_style();
+                            if (changed)
+                            {
+                                target = buf;
+                                si_mark_dirty();
+                            }
+                            if (committed)
+                                si_flush_save();
+                            if (!last)
+                                sep(top + row_h);
+                            return changed;
+                        };
+
+                        auto si_multiline_row = [&](const char* id, const char* title, const char* desc, char* buf,
+                                                    size_t buf_sz, std::string& target, float top, bool last) -> bool
+                        {
+                            const float ml_row_h = 92.0f * scale;
+                            const float box_w = w - card_pad * 2.0f;
+                            const float box_h = 38.0f * scale;
+                            sdl->AddText(ImVec2(x + card_pad, top + 10.0f * scale), kTextPrimary, title);
+                            sdl->AddText(ImVec2(x + card_pad, top + 27.0f * scale), kTextMuted, desc);
+                            SetCursorScreenPos(ImVec2(x + card_pad, top + 46.0f * scale));
+                            si_apply_input_style();
+                            const bool changed = InputTextMultiline(id, buf, buf_sz, ImVec2(box_w, box_h));
+                            const bool committed = IsItemDeactivatedAfterEdit();
+                            si_pop_input_style();
+                            if (changed)
+                            {
+                                target = buf;
+                                si_mark_dirty();
+                            }
+                            if (committed)
+                                si_flush_save();
+                            if (!last)
+                                sep(top + ml_row_h);
+                            return changed;
+                        };
+
+                        auto si_slider_row = [&](const char* id, const char* title, const char* desc, int* value,
+                                                 int vmin, int vmax, const char* fmt, float top, bool last) -> bool
+                        {
+                            const float slider_w = ImMin(190.0f * scale, (w - card_pad * 2.0f) * 0.42f);
+                            const float clip_w = w - card_pad * 2.0f - slider_w - 12.0f * scale;
+                            sdl->PushClipRect(
+                                ImVec2(x + card_pad, top + 6.0f * scale),
+                                ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale), top + row_h),
+                                true);
+                            sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
+                            sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextMuted, desc);
+                            sdl->PopClipRect();
+
+                            const float slider_h = 28.0f * scale;
+                            SetCursorScreenPos(ImVec2(x + w - card_pad - slider_w, top + (row_h - slider_h) * 0.5f));
+                            PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * scale);
+                            PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * scale, 4.0f * scale));
+                            PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.071f, 0.071f, 0.082f, 1.0f));
+                            PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.094f, 0.094f, 0.106f, 1.0f));
+                            PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.118f, 0.118f, 0.133f, 1.0f));
+                            PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.78f, 0.79f, 0.82f, 1.0f));
+                            PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.95f, 0.95f, 0.97f, 1.0f));
+                            SetNextItemWidth(slider_w);
+                            const bool changed = SliderInt(id, value, vmin, vmax, fmt);
+                            const bool committed = IsItemDeactivatedAfterEdit();
+                            PopStyleColor(5);
+                            PopStyleVar(2);
+                            if (changed)
+                            {
+                                SaveInstanceSettings::Normalize(si_cfg);
+                                si_mark_dirty();
+                            }
+                            if (committed)
+                                si_flush_save();
+                            if (!last)
+                                sep(top + row_h);
+                            return changed;
+                        };
+
+                        // Quick performance profiles + reset.
+                        {
+                            static const struct
+                            {
+                                const char* label;
+                                int start;
+                                int step;
+                                int max;
+                            } kPresets[] = {
+                                {"Balanced", 5, 1, 22},
+                                {"Fast", 10, 2, 56},
+                                {"Turbo", 16, 4, 96},
+                                {"Max", 24, 6, 160},
+                            };
+                            const float top = y;
+                            const float card_h = 100.0f * scale;
+                            card(card_h);
+                            sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, "Quick profiles");
+                            sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextMuted,
+                                         "Frame-budget presets; changes apply on the next saveinstance() call.");
+                            const float preset_w = 68.0f * scale;
+                            const float preset_h = 26.0f * scale;
+                            const float chip_y = top + 60.0f * scale;
+                            float cx = x + card_pad;
+                            for (int pi = 0; pi < 4; ++pi)
+                            {
+                                char pid[32];
+                                snprintf(pid, sizeof(pid), "##si_preset_%d", pi);
+                                const bool active = si_cfg.chunkStartMs == kPresets[pi].start &&
+                                                    si_cfg.chunkStepMs == kPresets[pi].step &&
+                                                    si_cfg.chunkMaxMs == kPresets[pi].max;
+                                SetCursorScreenPos(ImVec2(cx, chip_y));
+                                if (browser_button(pid, kPresets[pi].label, preset_w, preset_h, active))
+                                {
+                                    si_cfg.chunkStartMs = kPresets[pi].start;
+                                    si_cfg.chunkStepMs = kPresets[pi].step;
+                                    si_cfg.chunkMaxMs = kPresets[pi].max;
+                                    si_flush_save();
+                                }
+                                cx += preset_w + 5.0f * scale;
+                            }
+                            const float reset_w = 112.0f * scale;
+                            SetCursorScreenPos(ImVec2(x + w - card_pad - reset_w, chip_y));
+                            if (browser_button("##si_reset", "Reset defaults", reset_w, preset_h, false))
+                            {
+                                si_cfg = SaveInstanceSettings::Defaults();
+                                si_sync_buffers();
+                                si_flush_save();
+                                queue_toast("SaveInstance", "Settings reset to defaults");
+                            }
+                            y = top + card_h;
+                        }
+
+                        // Output & naming
+                        {
+                            const float top = y;
+                            const float card_h = 7.0f * row_h + 8.0f * scale;
+                            card(card_h);
+                            float ry = top + 4.0f * scale;
+                            if (toggle_row("##si_use_game_name", "Use game name",
+                                           "Resolve experience name from Roblox APIs for default file names",
+                                           &si_cfg.useGameName, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_add_timestamp", "Add timestamp",
+                                           "Append _YYYY-MM-DD_HH-MM-SS to generated file names", &si_cfg.addTimestamp,
+                                           ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_unique_names", "Unique file names",
+                                           "Append _2, _3 instead of overwriting existing saves",
+                                           &si_cfg.uniqueFileNames, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_clipboard", "Copy to clipboard",
+                                           "Copy serialized place XML to clipboard instead of writing a file",
+                                           &si_cfg.copyToClipboard, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_open_folder", "Open folder after save",
+                                           "Open the output folder in Explorer when saving finishes",
+                                           &si_cfg.openFolderAfterSave, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            si_input_row("##si_custom_name", "Custom file name",
+                                         "Optional name override (without .rbxl)", "game name", si_custom_name,
+                                         sizeof(si_custom_name), si_cfg.customFileName, ry, false);
+                            ry += row_h;
+                            si_input_row("##si_subfolder", "Output subfolder",
+                                         "Relative folder inside workspace (empty = workspace root)", "workspace root",
+                                         si_subfolder, sizeof(si_subfolder), si_cfg.outputSubfolder, ry, true);
+                            y = top + card_h;
+                        }
+
+                        // What to save
+                        {
+                            const float top = y;
+                            const float card_h = 8.0f * row_h + 8.0f * scale;
+                            card(card_h);
+                            float ry = top + 4.0f * scale;
+                            if (toggle_row("##si_decompile", "Decompile scripts",
+                                           "Decompile script bytecode during save (slower)", &si_cfg.decompileScripts,
+                                           ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            si_slider_row("##si_decompile_limit", "Decompile limit",
+                                          "Maximum scripts decompiled per save", &si_cfg.decompileLimit, 0, 256,
+                                          "%d scripts", ry, false);
+                            ry += row_h;
+                            si_input_row("##si_decompiler_flags", "Decompiler flags",
+                                         "Optional x-decompile-flags value used when decompiling", "optional flags",
+                                         si_decompiler_flags, sizeof(si_decompiler_flags), si_cfg.decompilerFlags, ry,
+                                         false);
+                            ry += row_h;
+                            if (toggle_row("##si_save_players", "Save Players service",
+                                           "Include the Players service and its children", &si_cfg.savePlayers, ry,
+                                           false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_save_characters", "Save player characters",
+                                           "Include character models currently parented to Workspace",
+                                           &si_cfg.savePlayerCharacters, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_save_nil", "Save nil instances",
+                                           "Include instances from getnilinstances()", &si_cfg.saveNilInstances, ry,
+                                           false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_ignore_archivable", "Skip non-Archivable",
+                                           "Omit instances with Archivable = false", &si_cfg.ignoreArchivable, ry,
+                                           false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_noscripts", "Omit scripts", "Skip all script instances entirely",
+                                           &si_cfg.noscripts, ry, true))
+                                si_flush_save();
+                            y = top + card_h;
+                        }
+
+                        // Filters
+                        {
+                            const float ml_row_h = 92.0f * scale;
+                            const float top = y;
+                            const float card_h = 5.0f * row_h + 3.0f * ml_row_h + 8.0f * scale;
+                            card(card_h);
+                            float ry = top + 4.0f * scale;
+                            if (toggle_row("##si_skip_derived", "Skip derived & internal",
+                                           "Absolute*, __* and _xml* computed property descriptors",
+                                           &si_cfg.skipDerivedProps, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_skip_part", "Skip part noise",
+                                           "Mass/inertia, friction, surface inputs and duplicate BasePart fields",
+                                           &si_cfg.skipPartNoise, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_skip_legacy", "Skip legacy surface & joint",
+                                           "Legacy surfaces, joints, collision-group and old flags",
+                                           &si_cfg.skipLegacyNoise, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_skip_ui", "Skip UI state noise",
+                                           "Derived layout/text state Studio recomputes", &si_cfg.skipUiNoise, ry,
+                                           false))
+                                si_flush_save();
+                            ry += row_h;
+                            if (toggle_row("##si_skip_visual", "Skip cosmetic extras",
+                                           "Transparency, ZIndex, LayoutOrder, border size and similar",
+                                           &si_cfg.skipVisualExtras, ry, false))
+                                si_flush_save();
+                            ry += row_h;
+                            si_multiline_row("##si_ignore_names", "Ignore instance names",
+                                             "Exact instance.Name matches, comma or newline separated", si_ignore_names,
+                                             sizeof(si_ignore_names), si_cfg.ignoreNames, ry, false);
+                            ry += ml_row_h;
+                            si_multiline_row("##si_ignore_classes", "Ignore classes",
+                                             "Exact ClassName matches (whole subtrees skipped)", si_ignore_classes,
+                                             sizeof(si_ignore_classes), si_cfg.ignoreClasses, ry, false);
+                            ry += ml_row_h;
+                            si_multiline_row("##si_skip_props", "Extra skipped properties",
+                                             "Exact property names to omit, comma or newline separated", si_skip_props,
+                                             sizeof(si_skip_props), si_cfg.skipProperties, ry, true);
+                            y = top + card_h;
+                        }
+
+                        // Performance & progress
+                        {
+                            const float top = y;
+                            const float card_h = 5.0f * row_h + 8.0f * scale;
+                            card(card_h);
+                            float ry = top + 4.0f * scale;
+                            si_slider_row("##si_chunk_max", "Frame budget max",
+                                          "Maximum Lua time per frame while saving (ms)", &si_cfg.chunkMaxMs, 8, 200,
+                                          "%d ms", ry, false);
+                            ry += row_h;
+                            si_slider_row("##si_chunk_step", "Budget ramp",
+                                          "Milliseconds added each chunk until the cap", &si_cfg.chunkStepMs, 0, 20,
+                                          "%d ms", ry, false);
+                            ry += row_h;
+                            si_slider_row("##si_chunk_start", "Initial budget", "First chunk time budget (ms)",
+                                          &si_cfg.chunkStartMs, 4, 80, "%d ms", ry, false);
+                            ry += row_h;
+                            si_slider_row("##si_timeout", "Slow-instance timeout",
+                                          "Skip an instance taking longer than this (ms)", &si_cfg.instanceTimeoutMs,
+                                          100, 10000, "%d ms", ry, false);
+                            ry += row_h;
+                            if (toggle_row("##si_progress_window", "Progress window",
+                                           "Show the floating SHERSPLOITT SAVE INSTANCE window with cancel button",
+                                           &si_cfg.showProgressWindow, ry, true))
+                                si_flush_save();
+                            y = top + card_h;
+                        }
+
+                        y += 10.0f * scale;
+                        sdl->AddText(
+                            ImVec2(x + 2.0f * scale, y), kTextMuted,
+                            "Settings persist in saveinstance.json next to tabs.json and apply to the next save.");
+                        y += GetFontSize() + 6.0f * scale;
+
+                        if (si_dirty &&
+                            std::chrono::steady_clock::now() - si_dirty_since >= std::chrono::milliseconds(400))
+                            si_flush_save();
                     }
 
                     // AUTO-EXEC MANAGER

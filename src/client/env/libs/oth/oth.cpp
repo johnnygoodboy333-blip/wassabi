@@ -1221,7 +1221,11 @@ int tc(lua_State* L)
     if (targetThread)
     {
         const uint8_t oldStatus = targetThread->status;
-        const int targetTop = lua_gettop(targetThread);
+        // The target is a suspended game thread whose frame base is below its
+        // stack top; track absolute stack slots so stale registers of that
+        // frame are not returned as results.
+        const StkId oldTopPtr = targetThread->top;
+        const StkId oldBasePtr = targetThread->base;
 
         targetThread->status = 0;
         lua_rawcheckstack(targetThread, callArgs + 1);
@@ -1238,13 +1242,14 @@ int tc(lua_State* L)
             lua_remove(L, 1);
         const int status = lua_pcall(targetThread, callArgs, LUA_MULTRET, 0);
 
-        const int produced = lua_gettop(targetThread) - targetTop;
+        const int produced = static_cast<int>(targetThread->top - oldTopPtr);
         if (produced > 0)
         {
             lua_rawcheckstack(L, produced);
             lua_xmove(targetThread, L, produced);
         }
-        lua_settop(targetThread, targetTop);
+        targetThread->top = oldTopPtr;
+        targetThread->base = oldBasePtr;
         targetThread->status = oldStatus;
         if (targetThread->userdata && !hasIdentityOpt)
             targetThread->userdata->Capabilities = savedTargetCapabilities;

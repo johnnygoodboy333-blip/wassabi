@@ -3,12 +3,14 @@
 #include "client/env/env.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
+#include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/script/script.hpp"
 #include "client/env/yielding/yielding.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
 #include "core/globals.hpp"
 #include "core/roblox/offsets/fflags.hpp"
+#include "core/saveinstance_config.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "utils/utils.hpp"
 
@@ -21,6 +23,7 @@
 #include <ltable.h>
 #include <lualib.h>
 #include <nlohmann/json.hpp>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
 
@@ -1374,13 +1377,58 @@ struct SaveOptions
     bool savePlayers = false;
     bool savePlayerCharacters = false;
     bool decompileScripts = false;
+    int decompileLimit = 32;
     int decompiled = 0;
+    bool openFolderAfterSave = false;
+    bool progressWindow = true;
+    int chunkStartMs = 10;
+    int chunkStepMs = 2;
+    int chunkMaxMs = 56;
+    int instanceTimeoutMs = 1000;
+    bool skipDerivedProps = true;
+    bool skipPartNoise = true;
+    bool skipLegacyNoise = true;
+    bool skipUiNoise = true;
+    bool skipVisualExtras = false;
     std::unordered_map<std::string, std::string> decompilerHeaders;
     std::unordered_set<uintptr_t> playerCharacters;
     std::unordered_set<std::string> ignoreList;
+    std::unordered_set<std::string> ignoreClasses;
+    std::unordered_set<std::string> extraSkipProps;
+    uint64_t referent_counter = 0;
+    long long savedInstances = 0;
 };
 // Per-thread: actor states can serialise concurrently with the main state.
 static thread_local SaveOptions g_save;
+
+static void apply_saveinstance_defaults(const SaveInstanceSettings::Config& cfg)
+{
+    g_save.noscripts = cfg.noscripts;
+    g_save.ignoreArchivable = cfg.ignoreArchivable;
+    g_save.saveNilInstances = cfg.saveNilInstances;
+    g_save.copyToClipboard = cfg.copyToClipboard;
+    g_save.savePlayers = cfg.savePlayers;
+    g_save.savePlayerCharacters = cfg.savePlayerCharacters;
+    g_save.decompileScripts = cfg.decompileScripts;
+    g_save.decompileLimit = cfg.decompileLimit;
+    g_save.openFolderAfterSave = cfg.openFolderAfterSave;
+    g_save.progressWindow = cfg.showProgressWindow;
+    g_save.chunkStartMs = cfg.chunkStartMs;
+    g_save.chunkStepMs = cfg.chunkStepMs;
+    g_save.chunkMaxMs = cfg.chunkMaxMs;
+    g_save.instanceTimeoutMs = cfg.instanceTimeoutMs;
+    g_save.skipDerivedProps = cfg.skipDerivedProps;
+    g_save.skipPartNoise = cfg.skipPartNoise;
+    g_save.skipLegacyNoise = cfg.skipLegacyNoise;
+    g_save.skipUiNoise = cfg.skipUiNoise;
+    g_save.skipVisualExtras = cfg.skipVisualExtras;
+    g_save.ignoreList = SaveInstanceSettings::SplitListSet(cfg.ignoreNames);
+    g_save.ignoreClasses = SaveInstanceSettings::SplitListSet(cfg.ignoreClasses);
+    g_save.extraSkipProps = SaveInstanceSettings::SplitListSet(cfg.skipProperties);
+    g_save.decompilerHeaders.clear();
+    if (!cfg.decompilerFlags.empty())
+        g_save.decompilerHeaders["x-decompile-flags"] = cfg.decompilerFlags;
+}
 
 static void serialize_instance(lua_State* L, int instanceIdx, int depth, std::string& out)
 {
@@ -1397,6 +1445,8 @@ static void serialize_instance(lua_State* L, int instanceIdx, int depth, std::st
     std::string cn(className);
     lua_pop(L, 1);
     if (g_save.noscripts && cn.find("Script") != std::string::npos)
+        return;
+    if (!g_save.ignoreClasses.empty() && g_save.ignoreClasses.count(cn))
         return;
     lua_getfield(L, instanceIdx, "Name");
     const char* instName = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
@@ -1427,9 +1477,9 @@ static void serialize_instance(lua_State* L, int instanceIdx, int depth, std::st
 
     if (g_save.decompileScripts && cn.find("Script") != std::string::npos)
     {
-        if (g_save.decompiled >= 32)
+        if (g_save.decompileLimit <= 0 || g_save.decompiled >= g_save.decompileLimit)
         {
-            out.append(indent).append("-- decompile limit reached (32 scripts)\n");
+            out.append(indent).append("-- decompile limit reached\n");
         }
         else
         {
@@ -1599,27 +1649,33 @@ static void read_save_options(lua_State* L, int optIdx, std::string& savePath)
     };
     readPath("FileName");
     readPath("FilePath");
-    auto readBool = [&](const char* field) -> bool
+    // Only fields explicitly present in the Lua option table override the
+    // defaults loaded from the internal UI config (saveinstance.json).
+    auto readBoolOverride = [&](const char* field, bool& target)
     {
         lua_getfield(L, optIdx, field);
-        const bool v = lua_isboolean(L, -1) && lua_toboolean(L, -1) != 0;
+        if (!lua_isnil(L, -1))
+            target = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
-        return v;
     };
-    g_save.noscripts = readBool("noscripts");
-    g_save.ignoreArchivable = readBool("IgnoreArchivable");
-    g_save.saveNilInstances = readBool("SaveNilInstances");
-    g_save.copyToClipboard = readBool("CopyToClipboard");
-    g_save.savePlayers = readBool("SavePlayers");
-    g_save.savePlayerCharacters = readBool("SavePlayerCharacters");
+    readBoolOverride("noscripts", g_save.noscripts);
+    readBoolOverride("IgnoreArchivable", g_save.ignoreArchivable);
+    readBoolOverride("SaveNilInstances", g_save.saveNilInstances);
+    readBoolOverride("CopyToClipboard", g_save.copyToClipboard);
+    readBoolOverride("SavePlayers", g_save.savePlayers);
+    readBoolOverride("SavePlayerCharacters", g_save.savePlayerCharacters);
     // DisableCompression is accepted but has no effect: this serializer
     // always emits uncompressed text, so both values behave the same.
-    (void)readBool("DisableCompression");
+    lua_getfield(L, optIdx, "DisableCompression");
+    lua_pop(L, 1);
     // Tovek::Request is synchronous (blocking local decompiler call), so it is
     // safe inside the serializer's C call; the per-script count is bounded.
-    g_save.decompileScripts = readBool("DecompileScripts");
+    readBoolOverride("DecompileScripts", g_save.decompileScripts);
+    lua_getfield(L, optIdx, "DecompileLimit");
+    if (lua_isnumber(L, -1))
+        g_save.decompileLimit = std::clamp(static_cast<int>(lua_tonumber(L, -1)), 0, 1000);
+    lua_pop(L, 1);
     g_save.decompiled = 0;
-    g_save.decompilerHeaders.clear();
     if (g_save.decompileScripts)
     {
         // The local decompiler reads x-decompile-flags and x-dont-reuse-var;
@@ -1656,20 +1712,31 @@ static void read_save_options(lua_State* L, int optIdx, std::string& savePath)
         }
         lua_pop(L, 1);
     }
-    g_save.ignoreList.clear();
-    lua_getfield(L, optIdx, "IgnoreList");
-    if (lua_istable(L, -1))
+    else
     {
-        const int n = (int)lua_objlen(L, -1);
-        for (int i = 1; i <= n && i <= 4096; ++i)
-        {
-            lua_rawgeti(L, -1, i);
-            if (lua_isstring(L, -1))
-                g_save.ignoreList.insert(lua_tostring(L, -1));
-            lua_pop(L, 1);
-        }
+        // Keep the stack balanced without reading DecompilerOptions.
+        lua_getfield(L, optIdx, "DecompilerOptions");
+        lua_pop(L, 1);
     }
-    lua_pop(L, 1);
+    auto readStringList = [&](const char* field, std::unordered_set<std::string>& target)
+    {
+        lua_getfield(L, optIdx, field);
+        if (lua_istable(L, -1))
+        {
+            target.clear();
+            const int n = (int)lua_objlen(L, -1);
+            for (int i = 1; i <= n && i <= 4096; ++i)
+            {
+                lua_rawgeti(L, -1, i);
+                if (lua_isstring(L, -1))
+                    target.insert(lua_tostring(L, -1));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    };
+    readStringList("IgnoreList", g_save.ignoreList);
+    readStringList("IgnoreClasses", g_save.ignoreClasses);
 }
 
 static bool set_clipboard_text(const std::string& utf8)
@@ -1704,11 +1771,149 @@ static bool set_clipboard_text(const std::string& utf8)
     return true;
 }
 
+#include "rbxl_serializer.inl"
+
+static bool rbxl_resolve_save_target(std::string& relativePath, std::wstring& outFullPath, bool uniqueNames)
+{
+    outFullPath.clear();
+    wchar_t fileName[MAX_PATH] = {};
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, relativePath.c_str(), -1, fileName, MAX_PATH) <= 0)
+        return false;
+    for (wchar_t* p = fileName; *p; ++p)
+        if (*p == L'/')
+            *p = L'\\';
+    wchar_t baseDir[MAX_PATH] = {};
+    if (!Shared::workspace_folder.empty())
+        wcscpy_s(baseDir, MAX_PATH, Shared::workspace_folder.wstring().c_str());
+    else
+        SHGetFolderPathW(NULL, CSIDL_DESKTOP, NULL, 0, baseDir);
+    wchar_t baseFull[MAX_PATH] = {};
+    if (GetFullPathNameW(baseDir, MAX_PATH, baseFull, nullptr) == 0)
+        return false;
+    wchar_t combined[MAX_PATH] = {};
+    swprintf_s(combined, L"%s\\%s", baseFull, fileName);
+    wchar_t fullPathBuf[MAX_PATH] = {};
+    if (GetFullPathNameW(combined, MAX_PATH, fullPathBuf, nullptr) == 0)
+        return false;
+    // Keep saves inside the workspace: reject "..\\name" and absolute paths.
+    const size_t baseLen = wcslen(baseFull);
+    if (_wcsnicmp(fullPathBuf, baseFull, baseLen) != 0 || fullPathBuf[baseLen] != L'\\')
+        return false;
+    std::wstring fullPath(fullPathBuf);
+    if (uniqueNames)
+    {
+        auto exists = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        if (exists(fullPath))
+        {
+            const size_t slash = fullPath.find_last_of(L"\\/");
+            const size_t dot = fullPath.find_last_of(L'.');
+            const bool hasExt = dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash);
+            const std::wstring stem = hasExt ? fullPath.substr(0, dot) : fullPath;
+            const std::wstring ext = hasExt ? fullPath.substr(dot) : L"";
+            std::string relStem = relativePath;
+            std::string relExt;
+            const size_t rslash = relStem.find_last_of("/\\");
+            const size_t rdot = relStem.find_last_of('.');
+            if (rdot != std::string::npos && (rslash == std::string::npos || rdot > rslash))
+            {
+                relExt = relStem.substr(rdot);
+                relStem.resize(rdot);
+            }
+            for (int i = 2; i < 10000; ++i)
+            {
+                const std::wstring candidate = stem + L"_" + std::to_wstring(i) + ext;
+                if (!exists(candidate))
+                {
+                    fullPath = candidate;
+                    relativePath = relStem + "_" + std::to_string(i) + relExt;
+                    break;
+                }
+            }
+        }
+    }
+    outFullPath = fullPath;
+    return true;
+}
+
+static std::string sanitize_file_stem(const std::string& raw)
+{
+    std::string sanitized;
+    sanitized.reserve(raw.size());
+    for (char rawChar : raw)
+    {
+        const unsigned char ch = static_cast<unsigned char>(rawChar);
+        const bool bad = ch < 0x20 || ch == 0x7F || ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' ||
+                         ch == '\\' || ch == '|' || ch == '?' || ch == '*';
+        sanitized.push_back(bad ? '_' : static_cast<char>(ch));
+    }
+    while (!sanitized.empty() && (sanitized.front() == ' ' || sanitized.front() == '\t'))
+        sanitized.erase(sanitized.begin());
+    while (!sanitized.empty() && (sanitized.back() == '.' || sanitized.back() == ' '))
+        sanitized.pop_back();
+    if (sanitized.size() > 100)
+        sanitized.resize(100);
+    while (!sanitized.empty() && (sanitized.back() == '.' || sanitized.back() == ' '))
+        sanitized.pop_back();
+    if (sanitized.size() > 5 && _stricmp(sanitized.c_str() + sanitized.size() - 5, ".rbxl") == 0)
+        sanitized.resize(sanitized.size() - 5);
+    while (!sanitized.empty() && (sanitized.back() == '.' || sanitized.back() == ' '))
+        sanitized.pop_back();
+    return sanitized;
+}
+
+static std::string sanitize_relative_subfolder(const std::string& raw)
+{
+    std::string out;
+    auto flush = [&](std::string seg)
+    {
+        size_t first = seg.find_first_not_of(" \t");
+        if (first == std::string::npos)
+            return;
+        size_t last = seg.find_last_not_of(" \t");
+        seg = seg.substr(first, last - first + 1);
+        if (seg.empty() || seg == "." || seg == "..")
+            return;
+        std::string clean;
+        clean.reserve(seg.size());
+        for (char rawChar : seg)
+        {
+            const unsigned char ch = static_cast<unsigned char>(rawChar);
+            const bool bad = ch < 0x20 || ch == 0x7F || ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '|' ||
+                             ch == '?' || ch == '*';
+            clean.push_back(bad ? '_' : static_cast<char>(rawChar));
+        }
+        while (!clean.empty() && (clean.back() == '.' || clean.back() == ' '))
+            clean.pop_back();
+        if (clean.empty() || clean == "." || clean == "..")
+            return;
+        if (!out.empty())
+            out.push_back('/');
+        out += clean;
+        if (out.size() > 180)
+            out.resize(180);
+    };
+    std::string current;
+    for (char ch : raw)
+    {
+        if (ch == '/' || ch == '\\')
+        {
+            flush(current);
+            current.clear();
+        }
+        else
+            current.push_back(ch);
+    }
+    flush(current);
+    return out;
+}
+
 int saveinstance(lua_State* L)
 {
     const char* savePath = nullptr;
     std::string pathStorage;
+    const SaveInstanceSettings::Config siCfg = SaveInstanceSettings::Get();
     g_save = SaveOptions{};
+    apply_saveinstance_defaults(siCfg);
     int top = lua_gettop(L);
     const int optIdx = (top >= 2 && lua_istable(L, 2)) ? 2 : ((top >= 1 && lua_istable(L, 1)) ? 1 : 0);
     if (optIdx)
@@ -1768,97 +1973,155 @@ int saveinstance(lua_State* L)
         }
         lua_settop(L, topBefore);
     }
-    std::string output;
-    output.reserve(256 * 1024);
-    output += "<roblox version=\"5.1\" xmlns=\"http://www.roblox.com/roblox/xml/namespace\">\n";
-    output += "-- Generated by executor saveinstance\n";
-    output += "local game = game\n";
-    lua_getfield(L, gameIdx, "PlaceId");
-    char buf[256];
-    snprintf(buf, sizeof(buf), "local PlaceId = %g\n", lua_tonumber(L, -1));
-    output += buf;
-    lua_pop(L, 1);
-    output += "\n";
-    serialize_instance(L, gameIdx, 0, output);
-    lua_getfield(L, gameIdx, "GetChildren");
-    if (lua_isfunction(L, -1))
+    // Default file name uses the internal UI SaveInstance settings: an optional
+    // custom name, or the resolved experience name. DataModel.Name is often
+    // just "ugc" in modern Roblox, so resolve the real name from the public
+    // place/universe APIs first when game naming is enabled.
+    std::string defaultFileName = "savefile.rbxl";
+    if (!(savePath && savePath[0]))
     {
-        const int getChildrenIdx = lua_gettop(L);
-        serialize_children(L, gameIdx, getChildrenIdx, 1, output);
-    }
-    lua_pop(L, 2); // GetChildren + game
-
-    if (g_save.saveNilInstances)
-    {
-        const int nilTop = lua_gettop(L);
-        lua_getglobal(L, ("getnilinstances"));
-        if (lua_isfunction(L, -1) && lua_pcall(L, 0, 1, 0) == LUA_OK && lua_istable(L, -1))
+        std::string baseName;
+        std::string customName = siCfg.customFileName;
+        while (!customName.empty() && (customName.front() == ' ' || customName.front() == '\t'))
+            customName.erase(customName.begin());
+        while (!customName.empty() && (customName.back() == ' ' || customName.back() == '\t'))
+            customName.pop_back();
+        if (!customName.empty())
         {
-            const int listIdx = lua_gettop(L);
-            const int count = (int)lua_objlen(L, listIdx);
-            for (int i = 1; i <= count; ++i)
+            baseName = customName;
+        }
+        else if (siCfg.useGameName)
+        {
+            long long placeId = 0;
+            lua_getfield(L, gameIdx, "PlaceId");
+            if (lua_isnumber(L, -1))
+                placeId = static_cast<long long>(lua_tonumber(L, -1));
+            lua_pop(L, 1);
+
+            std::string gameName;
+            if (placeId > 0)
             {
-                lua_rawgeti(L, listIdx, i);
-                const int instIdx = lua_gettop(L);
-                if (lua_isuserdata(L, instIdx))
+                try
                 {
-                    lua_getfield(L, instIdx, ("GetChildren"));
-                    const int gcIdx = lua_gettop(L);
-                    if (lua_isfunction(L, gcIdx))
+                    const httplib::Headers apiHeaders = {{"Accept", "application/json"}, {"User-Agent", "Mozilla/5.0"}};
+                    const std::string universeUrl =
+                        "https://apis.roblox.com/universes/v1/places/" + std::to_string(placeId) + "/universe";
+                    auto universeRes = module::core::environment::c_http::do_request(module::core::environment::H_GET,
+                                                                                     universeUrl, apiHeaders, "", "");
+                    if (universeRes.success && universeRes.status_code == 200)
                     {
-                        serialize_instance(L, instIdx, 1, output);
-                        serialize_children(L, instIdx, gcIdx, 2, output);
+                        auto universeJson = nlohmann::json::parse(universeRes.body);
+                        const long long universeId = universeJson.value("universeId", 0LL);
+                        if (universeId > 0)
+                        {
+                            const std::string gameUrl =
+                                "https://games.roblox.com/v1/games?universeIds=" + std::to_string(universeId);
+                            auto gameRes = module::core::environment::c_http::do_request(
+                                module::core::environment::H_GET, gameUrl, apiHeaders, "", "");
+                            if (gameRes.success && gameRes.status_code == 200)
+                            {
+                                auto gameJson = nlohmann::json::parse(gameRes.body);
+                                if (gameJson.contains("data") && gameJson["data"].is_array() &&
+                                    !gameJson["data"].empty())
+                                    gameName = gameJson["data"][0].value("name", "");
+                            }
+                        }
                     }
-                    lua_pop(L, 1);
+                }
+                catch (...)
+                {
+                }
+            }
+            if (gameName.empty())
+            {
+                lua_getfield(L, gameIdx, "Name");
+                if (lua_isstring(L, -1))
+                {
+                    const char* rawName = lua_tostring(L, -1);
+                    if (rawName && rawName[0] && _stricmp(rawName, "ugc") != 0)
+                        gameName = rawName;
                 }
                 lua_pop(L, 1);
             }
+            if (gameName.empty() && placeId > 0)
+                gameName = "place_" + std::to_string(placeId);
+            baseName = gameName;
         }
-        lua_settop(L, nilTop);
-    }
-    output += "\n</roblox>\n";
-    const SaveOptions doneOptions = g_save;
-    g_save = SaveOptions{};
 
-    if (doneOptions.copyToClipboard)
-    {
-        lua_pushboolean(L, set_clipboard_text(output));
-        return 1;
+        std::string sanitized = sanitize_file_stem(baseName);
+        if (sanitized.empty() || _stricmp(sanitized.c_str(), "ugc") == 0)
+            sanitized = "savefile";
+        std::string finalStem = sanitized;
+        if (siCfg.addTimestamp)
+        {
+            SYSTEMTIME nowTime{};
+            GetLocalTime(&nowTime);
+            char timestamp[48];
+            snprintf(timestamp, sizeof(timestamp), "_%04d-%02d-%02d_%02d-%02d-%02d", nowTime.wYear, nowTime.wMonth,
+                     nowTime.wDay, nowTime.wHour, nowTime.wMinute, nowTime.wSecond);
+            finalStem += timestamp;
+        }
+        std::string finalName = finalStem + ".rbxl";
+        const std::string sub = sanitize_relative_subfolder(siCfg.outputSubfolder);
+        if (!sub.empty())
+            finalName = sub + "/" + finalName;
+        defaultFileName = finalName;
     }
 
-    // The filesystem API resolves paths relative to Shared::workspace_folder
-    // and rejects absolute paths with "Path outside workspace". Write inside
-    // that root and return a relative path so isfile/readfile can open it.
-    std::string relativePath = (savePath && savePath[0]) ? savePath : "savefile.lua";
-    wchar_t pathBuf[MAX_PATH] = {};
-    if (!Shared::workspace_folder.empty())
+    bool yielded = false;
     {
-        std::wstring wsFolder = Shared::workspace_folder.wstring();
-        wcscpy_s(pathBuf, MAX_PATH, wsFolder.c_str());
-        wcscat_s(pathBuf, MAX_PATH, L"\\");
+        auto task = std::make_shared<AsyncSaveTask>();
+        task->options = g_save;
+        g_save = SaveOptions{};
+        task->generation = Shared::StateGeneration.load();
+        task->relativePath = (savePath && savePath[0]) ? savePath : defaultFileName;
+        if (!task->options.copyToClipboard)
+            rbxl_resolve_save_target(task->relativePath, task->targetFullPath, siCfg.uniqueFileNames);
+
+        lua_pushvalue(L, gameIdx);
+        task->gameRef = lua_ref(L, -1);
+        lua_pop(L, 1);
+        lua_pop(L, 1); // game value
+
+        lua_State* W = lua_newthread(L);
+        task->workerThread = W;
+        task->workerRef = lua_ref(L, -1);
+        lua_pop(L, 1);
+
+        save_progress::show(task->options.progressWindow);
+
+        const uintptr_t scriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
+        if (scriptContext && lua_isyieldable(L))
+        {
+            task->scriptContext = scriptContext;
+            task->callerThread = L;
+            lua_pushthread(L);
+            task->callerThreadRef = lua_ref(L, -1);
+            lua_pop(L, 1);
+            {
+                std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
+                Shared::YieldQueue.emplace([task]() { rbxl_run_chunk_async(task); });
+            }
+            yielded = true;
+        }
+        else
+        {
+            // Non-yieldable context: run the same serializer to completion.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::hours(1);
+            while (!task->finished)
+                rbxl_advance_save(*task, deadline);
+            save_progress::hide();
+            if (task->resultIsString)
+                lua_pushlstring(L, task->resultString.data(), task->resultString.size());
+            else
+                lua_pushboolean(L, task->resultBool ? 1 : 0);
+            return 1;
+        }
     }
-    else
-    {
-        wchar_t desktop[MAX_PATH] = {};
-        SHGetFolderPathW(NULL, CSIDL_DESKTOP, NULL, 0, desktop);
-        wcscpy_s(pathBuf, MAX_PATH, desktop);
-        wcscat_s(pathBuf, MAX_PATH, L"\\");
-    }
-    wchar_t fileName[MAX_PATH] = {};
-    MultiByteToWideChar(CP_UTF8, 0, relativePath.c_str(), -1, fileName, MAX_PATH);
-    wcscat_s(pathBuf, MAX_PATH, fileName);
-    std::ofstream file(pathBuf);
-    if (file.is_open())
-    {
-        file << output;
-        file.close();
-        lua_pushlstring(L, relativePath.c_str(), relativePath.size());
-    }
-    else
-    {
-        lua_pushboolean(L, false);
-    }
-    return 1;
+
+    if (yielded)
+        return lua_yield(L, 0);
+    return 0;
 }
 
 int saveplace(lua_State* L)
@@ -1872,21 +2135,46 @@ int saveplace(lua_State* L)
 
 int saveinstanceoptions_new(lua_State* L)
 {
+    const SaveInstanceSettings::Config cfg = SaveInstanceSettings::Get();
     lua_newtable(L);
     lua_pushstring(L, (""));
     lua_setfield(L, -2, ("FilePath"));
     lua_pushstring(L, (""));
     lua_setfield(L, -2, ("FileName"));
-    const char* const boolFields[] = {("IgnoreArchivable"),   ("SavePlayerCharacters"), ("SavePlayers"),
-                                      ("DisableCompression"), ("DecompileScripts"),     ("SaveNonCreatable"),
-                                      ("SaveNilInstances"),   ("CopyToClipboard"),      ("noscripts")};
-    for (const char* field : boolFields)
+    lua_pushboolean(L, cfg.ignoreArchivable ? 1 : 0);
+    lua_setfield(L, -2, ("IgnoreArchivable"));
+    lua_pushboolean(L, cfg.savePlayerCharacters ? 1 : 0);
+    lua_setfield(L, -2, ("SavePlayerCharacters"));
+    lua_pushboolean(L, cfg.savePlayers ? 1 : 0);
+    lua_setfield(L, -2, ("SavePlayers"));
+    lua_pushboolean(L, false);
+    lua_setfield(L, -2, ("DisableCompression"));
+    lua_pushboolean(L, cfg.decompileScripts ? 1 : 0);
+    lua_setfield(L, -2, ("DecompileScripts"));
+    lua_pushboolean(L, false);
+    lua_setfield(L, -2, ("SaveNonCreatable"));
+    lua_pushboolean(L, cfg.saveNilInstances ? 1 : 0);
+    lua_setfield(L, -2, ("SaveNilInstances"));
+    lua_pushboolean(L, cfg.copyToClipboard ? 1 : 0);
+    lua_setfield(L, -2, ("CopyToClipboard"));
+    lua_pushboolean(L, cfg.noscripts ? 1 : 0);
+    lua_setfield(L, -2, ("noscripts"));
+    lua_pushinteger(L, cfg.decompileLimit);
+    lua_setfield(L, -2, ("DecompileLimit"));
+    auto pushList = [&](const std::string& text)
     {
-        lua_pushboolean(L, false);
-        lua_setfield(L, -2, field);
-    }
-    lua_newtable(L);
+        lua_newtable(L);
+        int index = 1;
+        for (const auto& item : SaveInstanceSettings::SplitList(text))
+        {
+            lua_pushstring(L, item.c_str());
+            lua_rawseti(L, -2, index++);
+        }
+    };
+    pushList(cfg.ignoreNames);
     lua_setfield(L, -2, ("IgnoreList"));
+    pushList(cfg.ignoreClasses);
+    lua_setfield(L, -2, ("IgnoreClasses"));
     lua_newtable(L);
     lua_setfield(L, -2, ("DecompilerOptions"));
     return 1;

@@ -175,6 +175,8 @@ namespace Luaui = ::Luaui;
 namespace Actor = ::Actor;
 } // namespace module::core::environment
 LUAU_FASTFLAG(LuauCIProto)
+LUAU_FASTFLAG(LuauExperimentalIfLocalSyntax)
+LUAU_FASTFLAG(LuauExperimentalWhileLocalSyntax)
 void ApplyLuauFlags()
 {
     // The dump marks its FFlags read-only, so writing is only legal when the
@@ -182,6 +184,9 @@ void ApplyLuauFlags()
 #if defined(LUAU_FFLAG_WRITABLE)
     FFlag::LuauCIProto.value = true;
 #endif
+    // Current Luau syntax: if/while bindings with local/const.
+    FFlag::LuauExperimentalIfLocalSyntax.value = true;
+    FFlag::LuauExperimentalWhileLocalSyntax.value = true;
 }
 // Client Luau FFlag mirror
 LUAU_FASTFLAG(LuauBufferCage)
@@ -728,7 +733,8 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     // getfenv/setfenv must resolve loadstring chunks from the first call, not
     // only after hookfunction/newcclosure happens to install them.
     Closures::ensure_fenv_globals(LuaState);
-    lua_pushvalue(L, LUA_GLOBALSINDEX);
+    // _G is its own shared table, not the executor environment itself.
+    lua_newtable(L);
     lua_setglobal(L, ("_G"));
     lua_newtable(L);
     lua_setglobal(L, ("shared"));

@@ -77,12 +77,24 @@ void MainThread(HMODULE hModule)
     LogFile::Init();
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
     Updater::StartBackgroundCheck();
-    char appdata[MAX_PATH] = {};
-    if (GetEnvironmentVariableA(("APPDATA"), appdata, MAX_PATH) && appdata[0] != '\0')
-        Shared::workspace_folder =
-            std::filesystem::path(appdata) / ModuleInfo::DataDirName / ModuleInfo::WorkspaceSubdir;
-    else
-        Shared::workspace_folder = std::filesystem::path(ModuleInfo::WorkspaceSubdir);
+    // Workspace lives next to Module.dll (saved games, scripts and settings).
+    // Fall back to %APPDATA%\Orion\workspace if the module path is unknown.
+    wchar_t modulePath[MAX_PATH] = {};
+    if (GetModuleFileNameW(hModule, modulePath, MAX_PATH) > 0)
+    {
+        std::filesystem::path moduleDir = std::filesystem::path(modulePath).parent_path();
+        if (!moduleDir.empty())
+            Shared::workspace_folder = moduleDir / ModuleInfo::WorkspaceSubdir;
+    }
+    if (Shared::workspace_folder.empty())
+    {
+        char appdata[MAX_PATH] = {};
+        if (GetEnvironmentVariableA(("APPDATA"), appdata, MAX_PATH) && appdata[0] != '\0')
+            Shared::workspace_folder =
+                std::filesystem::path(appdata) / ModuleInfo::DataDirName / ModuleInfo::WorkspaceSubdir;
+        else
+            Shared::workspace_folder = std::filesystem::path(ModuleInfo::WorkspaceSubdir);
+    }
 
     {
         std::error_code ec;

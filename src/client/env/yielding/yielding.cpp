@@ -4,6 +4,7 @@
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
 
+#include <lgc.h>
 #include <lualib.h>
 
 static void SehInvoke(const std::function<void()>& fn)
@@ -20,6 +21,25 @@ static void SehInvoke(const std::function<void()>& fn)
 
 void Yielding::RunYield()
 {
+    // Keep the collector cycling even while the test loop only allocates small
+    // chunks: without this a fresh cycle can sit paused behind a large 150%
+    // heap goal and weak tables stay uncollected for much longer than 5s.
+    static ULONGLONG s_lastForcedGc = GetTickCount64();
+    const ULONGLONG now = GetTickCount64();
+    if (now - s_lastForcedGc >= 3000 && Shared::ExploitThread && Shared::ExploitThread->global)
+    {
+        auto* g = Shared::ExploitThread->global;
+        // Never interfere with code that deliberately pauses GC (getgc grace).
+        if (g->GCthreshold != SIZE_MAX)
+        {
+            s_lastForcedGc = now;
+            const ULONGLONG start = GetTickCount64();
+            luaC_fullgc(Shared::ExploitThread);
+            const ULONGLONG took = GetTickCount64() - start;
+            if (took >= 50)
+                LOGF("Yielding", "periodic GC took %llu ms", took);
+        }
+    }
     std::queue<std::function<void()>> batch;
     {
         std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);

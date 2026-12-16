@@ -416,6 +416,9 @@ static bool IsProgramExtension(const wchar_t* path)
                                      L".xbap",
                                      L".mst",
                                      L".appref-ms",
+                                     L".jnlp",
+                                     L".vhd",
+                                     L".vhdx",
                                      nullptr};
 
     std::wstring str(path ? path : L"");
@@ -640,33 +643,21 @@ int loadfileasync(lua_State* L)
     return loadfile(L);
 }
 
-int listfiles(lua_State* L)
+static void CollectListEntries(lua_State* L, const std::wstring& dir, const wchar_t* root, size_t rootLen,
+                               bool recursive, int tableIdx, int& index)
 {
-    const char* err = nullptr;
-    wchar_t path[MAX_PATH_W] = {}, root[MAX_PATH_W] = {};
-    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
-        return Err(L, err);
-    GetRoot(root);
-    DWORD a = GetFileAttributesW(path);
-    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
-        return Err(L, ("Folder does not exist"));
-
-    lua_newtable(L);
     wchar_t search[MAX_PATH_W];
-    swprintf_s(search, L"%s\\*", path);
+    swprintf_s(search, L"%s\\*", dir.c_str());
     WIN32_FIND_DATAW fd = {};
     HANDLE h = FindFirstFileW(search, &fd);
     if (h == INVALID_HANDLE_VALUE)
-        return 1;
-
-    int i = 1;
-    size_t rootLen = wcslen(root);
+        return;
     do
     {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
             continue;
         wchar_t full[MAX_PATH_W];
-        swprintf_s(full, L"%s\\%s", path, fd.cFileName);
+        swprintf_s(full, L"%s\\%s", dir.c_str(), fd.cFileName);
         const wchar_t* rel = full;
         if (_wcsnicmp(full, root, rootLen) == 0 && full[rootLen] == L'\\')
             rel = full + rootLen + 1;
@@ -674,10 +665,30 @@ int listfiles(lua_State* L)
         if (WideCharToMultiByte(CP_UTF8, 0, rel, -1, utf8, sizeof(utf8), nullptr, nullptr) > 0)
         {
             lua_pushstring(L, utf8);
-            lua_rawseti(L, -2, i++);
+            lua_rawseti(L, tableIdx, index++);
         }
+        if (recursive && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            CollectListEntries(L, full, root, rootLen, recursive, tableIdx, index);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+}
+
+int listfiles(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {}, root[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    const bool recursive = lua_toboolean(L, 2) != 0;
+    GetRoot(root);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+
+    lua_newtable(L);
+    const int tableIdx = lua_gettop(L);
+    int index = 1;
+    CollectListEntries(L, path, root, wcslen(root), recursive, tableIdx, index);
     return 1;
 }
 
@@ -872,19 +883,37 @@ int renamefile(lua_State* L)
     wchar_t src[MAX_PATH_W] = {}, dst[MAX_PATH_W] = {};
     if (!ResolvePath(L, 1, src, MAX_PATH_W, &err))
         return Err(L, err);
-    if (!ResolvePath(L, 2, dst, MAX_PATH_W, &err))
-        return Err(L, err);
+
+    // renamefile(oldPath, newName): the second argument is just the new file
+    // name inside the same folder as oldPath.
+    size_t nameLen = 0;
+    const char* rawNewName = luaL_checklstring(L, 2, &nameLen);
+    wchar_t newName[MAX_PATH_W] = {};
+    if (nameLen == 0 || nameLen >= MAX_PATH_W ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, rawNewName, (int)nameLen, newName, MAX_PATH_W) <= 0)
+        return Err(L, ("Invalid path"));
+    if (wcschr(newName, L'/') || wcschr(newName, L'\\') || wcschr(newName, L':') || !wcscmp(newName, L".") ||
+        !wcscmp(newName, L".."))
+        return Err(L, ("Invalid path"));
+
+    wchar_t parent[MAX_PATH_W] = {};
+    wcscpy_s(parent, src);
+    wchar_t* slash = wcsrchr(parent, L'\\');
+    if (!slash)
+        return Err(L, ("Invalid path"));
+    *slash = L'\0';
+    swprintf_s(dst, L"%s\\%s", parent, newName);
 
     DWORD a = GetFileAttributesW(src);
     if (a == INVALID_FILE_ATTRIBUTES)
         return Err(L, ("File does not exist"));
     const bool srcIsDir = (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (!srcIsDir && IsProgramExtension(dst))
+        return Err(L, ("Writing program files is not allowed"));
     if (!srcIsDir && (IsBlocked(src) || IsBlocked(dst)))
         return Err(L, ("Unsafe function"));
     if (!_wcsicmp(src, dst))
         return 0;
-    if (!srcIsDir && !EnsureParentDirectory(dst))
-        return Err(L, ("Failed to create destination folder"));
 
     if (!MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING))
         return Err(L, ("Failed to rename file"));

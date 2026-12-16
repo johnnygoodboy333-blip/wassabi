@@ -1782,10 +1782,13 @@ static lua_State* FindScriptThread(lua_State* L, std::uintptr_t script)
     if (!L || !L->global || !script)
         return nullptr;
 
-    // Prefer a thread whose env names the script, but fall back to the first
-    // raw pointer match: a script may clear its own `script` global (the sUNC
-    // getsenv case) and that must still resolve to its running thread.
-    lua_State* fallback = nullptr;
+    // Prefer live threads, and a thread whose env names the script over raw
+    // pointer matches. Dead threads are only a last resort: LocalScripts like
+    // RbxCharacterSounds leave many finished coroutines behind and may have no
+    // live one, but Animate has a live thread that must win over dead ones.
+    lua_State* fallbackLive = nullptr;
+    lua_State* fallbackDead = nullptr;
+    lua_State* fallbackDeadEnv = nullptr;
 
     for (lua_Page* cur = L->global->allgcopages; cur;)
     {
@@ -1815,17 +1818,31 @@ static lua_State* FindScriptThread(lua_State* L, std::uintptr_t script)
             if (thread->global->mainthread != L->global->mainthread)
                 continue;
 
-            if (ThreadEnvironmentNamesScript(L, thread, script))
-                return thread;
+            // Rank live threads ahead of finished/errored coroutines.
+            const int coStatus = lua_costatus(L, thread);
+            const bool dead = (coStatus == LUA_COFIN || coStatus == LUA_COERR);
+            const bool envNames = ThreadEnvironmentNamesScript(L, thread, script);
 
-            if (!fallback)
-                fallback = thread;
+            if (!dead)
+            {
+                if (envNames)
+                    return thread;
+                if (!fallbackLive)
+                    fallbackLive = thread;
+            }
+            else
+            {
+                if (envNames && !fallbackDeadEnv)
+                    fallbackDeadEnv = thread;
+                if (!fallbackDead)
+                    fallbackDead = thread;
+            }
         }
 
         cur = next;
     }
 
-    return fallback;
+    return fallbackLive ? fallbackLive : fallbackDeadEnv ? fallbackDeadEnv : fallbackDead;
 }
 
 int getsenv(lua_State* L)
@@ -3059,6 +3076,8 @@ inline int filtergc(lua_State* L)
         int wantParamCount = 0;
         bool hasUpvalueCount = false;
         int wantUpvalueCount = 0;
+        bool hasConstantCount = false;
+        int wantConstantCount = 0;
         bool hasIsVariadic = false, wantVariadic = false;
         int scriptIdx = 0, constantsIdx = 0, upvaluesIdx = 0;
         const char* requiredHash = nullptr;
@@ -3100,6 +3119,14 @@ inline int filtergc(lua_State* L)
             {
                 hasUpvalueCount = true;
                 wantUpvalueCount = static_cast<int>(lua_tointeger(L, -1));
+            }
+            lua_pop(L, 1);
+
+            lua_getfield(L, filterOptions, "ConstantCount");
+            if (lua_isnumber(L, -1))
+            {
+                hasConstantCount = true;
+                wantConstantCount = static_cast<int>(lua_tointeger(L, -1));
             }
             lua_pop(L, 1);
 
@@ -3148,7 +3175,7 @@ inline int filtergc(lua_State* L)
                 lua_pop(L, 1);
         }
 
-        const bool requiresLClosure = hasHash || constantsIdx != 0 || upvaluesIdx != 0;
+        const bool requiresLClosure = hasHash || constantsIdx != 0 || upvaluesIdx != 0 || hasConstantCount;
 
         const int gcCount = PushGCObjectsOfType(L, LUA_TFUNCTION, 4096);
         const int gcTable = lua_gettop(L);
@@ -3178,6 +3205,8 @@ inline int filtergc(lua_State* L)
                 else if (hasParamCount && p->numparams != wantParamCount)
                     passed = false;
                 else if (hasIsVariadic && (p->is_vararg != 0) != wantVariadic)
+                    passed = false;
+                else if (hasConstantCount && p->sizek != wantConstantCount)
                     passed = false;
             }
 
