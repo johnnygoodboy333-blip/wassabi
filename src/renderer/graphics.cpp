@@ -575,7 +575,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
 
     style.ScaleAllSizes(dpi_scale);
 
-    // Upload the Hugeicons atlas once. Every icon in the menu comes from this
+    // Upload the Lucide icon atlas once. Every icon in the menu comes from this
     // single immutable texture, so the UI no longer depends on which icon font
     // happens to be installed on the machine.
     {
@@ -589,8 +589,20 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         desc.Usage = D3D11_USAGE_IMMUTABLE;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
+        // The atlas stores 8-bit coverage only. White RGB everywhere (including
+        // fully transparent texels) keeps linear filtering free of dark fringes;
+        // the per-draw tint supplies the colour.
+        std::vector<unsigned char> atlas_rgba(static_cast<size_t>(ui::icon_atlas_width) * ui::icon_atlas_height * 4);
+        for (size_t i = 0; i < sizeof(ui::icon_atlas_alpha); ++i)
+        {
+            atlas_rgba[i * 4 + 0] = 255;
+            atlas_rgba[i * 4 + 1] = 255;
+            atlas_rgba[i * 4 + 2] = 255;
+            atlas_rgba[i * 4 + 3] = ui::icon_atlas_alpha[i];
+        }
+
         D3D11_SUBRESOURCE_DATA data{};
-        data.pSysMem = ui::icon_atlas_rgba;
+        data.pSysMem = atlas_rgba.data();
         data.SysMemPitch = (UINT)ui::icon_atlas_width * 4;
 
         ID3D11Texture2D* texture = nullptr;
