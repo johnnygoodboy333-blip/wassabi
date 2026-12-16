@@ -34,9 +34,9 @@ inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/l
 inline const char* UpdaterUserAgent = XORSTR_STATIC("SherSploitt-Updater");
 
 // HTTP identity headers
-inline const char* ExecutorUserAgent = XORSTR_STATIC("Orion/1.0");
-inline const char* FingerprintHeader = XORSTR_STATIC("Orion-Fingerprint");
-inline const char* UserIdentifierHeader = XORSTR_STATIC("Orion-User-Identifier");
+inline const char* ExecutorUserAgent = XORSTR_STATIC("SherSploitt/1.0");
+inline const char* FingerprintHeader = XORSTR_STATIC("SherSploitt-Fingerprint");
+inline const char* UserIdentifierHeader = XORSTR_STATIC("SherSploitt-User-Identifier");
 
 // Local services & endpoints
 inline constexpr const char* CommHost = "127.0.0.1";
@@ -46,8 +46,8 @@ inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 
 // Environment & paths
 // Folder under %APPDATA% that holds the workspace. Kept as "Orion" so existing scripts are not orphaned.
-inline const char* DataDirName = XORSTR_STATIC("Orion");
-inline const char* HiddenGuiName = XORSTR_STATIC("OrionHiddenGui");
+inline const char* DataDirName = XORSTR_STATIC("shersploitt.gg");
+inline const char* HiddenGuiName = XORSTR_STATIC("SherSploittHiddenGui");
 inline constexpr const char* WorkspaceSubdir = "workspace";
 inline constexpr const char* AutoExecSubdir = "autoexec";
 } // namespace ModuleInfo
