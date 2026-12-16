@@ -119,7 +119,7 @@ void MainThread(HMODULE hModule)
         char appdata[MAX_PATH] = {};
         if (GetEnvironmentVariableA(("APPDATA"), appdata, MAX_PATH) && appdata[0] != '\0')
             Shared::workspace_folder =
-                std::filesystem::path(appdata) / ModuleInfo::ExecutorName / ModuleInfo::WorkspaceSubdir;
+                std::filesystem::path(appdata) / ModuleInfo::DataDirName / ModuleInfo::WorkspaceSubdir;
         else
             Shared::workspace_folder = std::filesystem::path(ModuleInfo::WorkspaceSubdir);
     }
