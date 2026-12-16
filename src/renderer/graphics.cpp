@@ -918,6 +918,12 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     }
     // ─────────────────────────────────────────────────────────────────────────
 
+    // Fetched before Render(): after it the frame counter has moved on and asking
+    // ImGui for a per-frame draw list would reset it. The welcome splash lives on
+    // this list and has its own fade, so the panel fade below must skip it (the
+    // panel alpha is 0 while the menu is closed and would hide the splash).
+    const ImDrawList* splash_list = ImGui::GetForegroundDrawList(ImGui::GetMainViewport());
+
     ImGui::Render();
 
     // Global fade: scale every vertex's alpha by the panel's eased opacity.
@@ -929,6 +935,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         for (int list_index = 0; list_index < draw_data->CmdListsCount; ++list_index)
         {
             ImDrawList* list = draw_data->CmdLists[list_index];
+            if (list == splash_list)
+                continue;
             for (int v = 0; v < list->VtxBuffer.Size; ++v)
             {
                 ImDrawVert& vertex = list->VtxBuffer[v];
