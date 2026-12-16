@@ -909,7 +909,7 @@ void module::core::graphics::ui::c_ui::close_tab(int index)
 void module::core::graphics::ui::c_ui::initialize()
 {
     if (!load_editor_tabs_from_disk())
-        add_tab("Untitled tab", "print(\"Orion ready\")");
+        add_tab("Untitled tab", "print(\"SherSploitt ready\")");
 }
 
 static void execute_script(const std::string& src)
@@ -2334,24 +2334,24 @@ void draw_lua_logo(ImDrawList* dl, ImVec2 center, float radius, ImU32 color)
     dl->AddCircleFilled(ImVec2(center.x + radius * 0.76f, center.y - radius * 0.74f), radius * 0.21f, color, 12);
 }
 
-void draw_atlas_icon(int icon, ImVec2 center, float size, ImU32 tint)
+bool draw_atlas_icon_on(ImDrawList* dl, int icon, ImVec2 center, float size, ImU32 tint)
 {
     void* atlas = module::core::graphics::ui::c_ui::icon_atlas;
-    if (!atlas)
-        return;
+    if (!atlas || !dl || icon < 0 || icon >= module::core::graphics::ui::ICON_COUNT)
+        return false;
 
     const float atlas_w = static_cast<float>(module::core::graphics::ui::icon_atlas_width);
     const float u0 = (icon * module::core::graphics::ui::icon_atlas_cell) / atlas_w;
     const float u1 = ((icon + 1) * module::core::graphics::ui::icon_atlas_cell) / atlas_w;
     const float h = size * 0.5f;
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImTextureID tex = reinterpret_cast<ImTextureID>(atlas);
-    dl->AddImage(tex, ImVec2(center.x - h, center.y - h), ImVec2(center.x + h, center.y + h), ImVec2(u0, 0.0f),
-                 ImVec2(u1, 1.0f), tint);
-    dl->AddImage(tex, ImVec2(center.x - h + 0.65f, center.y - h), ImVec2(center.x + h + 0.65f, center.y + h),
-                 ImVec2(u0, 0.0f), ImVec2(u1, 1.0f), tint);
-    dl->AddImage(tex, ImVec2(center.x - h, center.y - h + 0.65f), ImVec2(center.x + h, center.y + h + 0.65f),
-                 ImVec2(u0, 0.0f), ImVec2(u1, 1.0f), tint);
+    dl->AddImage(reinterpret_cast<ImTextureID>(atlas), ImVec2(center.x - h, center.y - h),
+                 ImVec2(center.x + h, center.y + h), ImVec2(u0, 0.0f), ImVec2(u1, 1.0f), tint);
+    return true;
+}
+
+void draw_atlas_icon(int icon, ImVec2 center, float size, ImU32 tint)
+{
+    draw_atlas_icon_on(ImGui::GetWindowDrawList(), icon, center, size, tint);
 }
 
 bool atlas_square_btn(const char* id, int icon, float size, bool active, const char* tooltip)
@@ -2396,8 +2396,55 @@ enum class vec_icon
     copy
 };
 
+// Lucide glyph for a vec_icon, or -1 when the icon has no Lucide equivalent
+// (plug is a connection status dot, not a glyph).
+int lucide_for(vec_icon icon)
+{
+    using namespace module::core::graphics::ui;
+    switch (icon)
+    {
+    case vec_icon::terminal:
+        return ICON_TERMINAL;
+    case vec_icon::pulse:
+        return ICON_ACTIVITY;
+    case vec_icon::settings:
+        return ICON_SETTINGS;
+    case vec_icon::minimize:
+        return ICON_MINIMIZE;
+    case vec_icon::close:
+        return ICON_CLOSE;
+    case vec_icon::play:
+        return ICON_PLAY;
+    case vec_icon::trash:
+        return ICON_DELETE;
+    case vec_icon::clipboard:
+        return ICON_CLIPBOARD;
+    case vec_icon::folder:
+        return ICON_FOLDER;
+    case vec_icon::save:
+        return ICON_SAVE;
+    case vec_icon::search:
+        return ICON_SEARCH;
+    case vec_icon::browse:
+        return ICON_GLOBE;
+    case vec_icon::refresh:
+        return ICON_REFRESH;
+    case vec_icon::copy:
+        return ICON_COPY;
+    default:
+        return -1;
+    }
+}
+
 void draw_vec_icon(ImDrawList* dl, vec_icon icon, ImVec2 c, float s, ImU32 col)
 {
+    // Lucide glyphs fill about 20/24 of their cell, so scale the cell up to keep
+    // the same visual extent the hand-drawn shapes had.
+    const int lucide = lucide_for(icon);
+    if (lucide >= 0 && draw_atlas_icon_on(dl, lucide, c, s * 1.2f, col))
+        return;
+
+    // Fallback (atlas texture unavailable): the original hand-drawn shapes.
     const float h = s * 0.5f;
     switch (icon)
     {
@@ -3949,7 +3996,7 @@ void module::core::graphics::ui::c_ui::draw()
                             const bool listening = c_graphics::capturing_toggle_key.load(std::memory_order_acquire);
                             row_text("Toggle keybind",
                                      listening ? "Press any key to bind (Esc to cancel)"
-                                               : "Primary key to show/hide Orion overlay",
+                                               : "Primary key to show/hide SherSploitt overlay",
                                      ry);
                             const std::string btn_label = listening ? "Press key..." : toggle_key_name;
                             const float kb_w = 96.0f * scale;
@@ -5413,7 +5460,7 @@ void module::core::graphics::ui::c_ui::draw()
 
             const float small_sz = 12.0f * scale;
             dl->AddText(GetFont(), small_sz, ImVec2(origin.x + 16.0f * scale, sb_y + (statusbar_h - small_sz) * 0.5f),
-                        kTextSecondary, "ORION");
+                        kTextSecondary, ModuleInfo::BrandTitle);
 
             if (active_view == 0 && active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size()))
             {
