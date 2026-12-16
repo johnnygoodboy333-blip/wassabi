@@ -115,15 +115,15 @@ void MainThread(HMODULE hModule)
     {
         const std::filesystem::path moduleDir = std::filesystem::path(modulePath).parent_path();
         if (!moduleDir.empty() && !moduleDir.parent_path().empty())
-            orionRoot = moduleDir.parent_path() / ModuleInfo::ExecutorName;
+            orionRoot = moduleDir.parent_path() / ModuleInfo::DataDirName;
     }
     if (orionRoot.empty())
     {
         char localAppData[MAX_PATH] = {};
         if (GetEnvironmentVariableA(("LOCALAPPDATA"), localAppData, MAX_PATH) && localAppData[0] != '\0')
-            orionRoot = std::filesystem::path(localAppData) / "Roblox" / "Versions" / ModuleInfo::ExecutorName;
+            orionRoot = std::filesystem::path(localAppData) / "Roblox" / "Versions" / ModuleInfo::DataDirName;
         else
-            orionRoot = std::filesystem::path(ModuleInfo::ExecutorName);
+            orionRoot = std::filesystem::path(ModuleInfo::DataDirName);
     }
     Shared::workspace_folder = orionRoot / "Workspace";
     Shared::scripts_folder = orionRoot / "Scripts";
