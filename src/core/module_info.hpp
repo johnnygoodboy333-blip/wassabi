@@ -29,8 +29,8 @@ inline constexpr const wchar_t* DecompilerFileNameW = L"decompiler.exe";
 inline constexpr const char* ChecksumsAssetName = "SHA256SUMS.txt";
 
 // Auto-update configuration
-inline const char* RepoSlug = XORSTR_STATIC("llevel/dihh");
-inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/llevel/dihh/releases/latest");
+inline const char* RepoSlug = XORSTR_STATIC("johnnygoodboy333-blip/wassabi");
+inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/johnnygoodboy333-blip/wassabi/releases/latest");
 inline const char* UpdaterUserAgent = XORSTR_STATIC("SherSploitt-Updater");
 
 // HTTP identity headers
