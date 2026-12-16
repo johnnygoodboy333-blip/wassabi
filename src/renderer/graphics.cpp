@@ -18,8 +18,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -174,6 +176,7 @@ namespace
 {
 void install_raw_input_hooks();
 void set_overlay_cursor(bool enabled);
+void flush_synthesized_chars();
 
 template <typename T> void release_probe_reference(T*& object)
 {
@@ -869,6 +872,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         }
     }
 
+    flush_synthesized_chars();
+
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -1475,6 +1480,97 @@ void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
     if (!module::core::graphics::c_graphics::show_ui && org_proc)
         CallWindowProc(org_proc, hwnd, WM_SETFOCUS, 0, 0);
 }
+
+// ─── Typed-character fallback ────────────────────────────────────────────────
+// The script editor takes letters only from WM_CHAR (ImGui's InputQueueCharacters);
+// Enter, arrows and Backspace arrive as key events and keep working even when
+// WM_CHAR never reaches this window procedure. When the game's message loop does
+// not deliver WM_CHAR, the character for each key press is computed here from the
+// real keyboard state and queued for ImGui. If the native WM_CHAR does arrive it
+// cancels the pending entry, so nothing is ever typed twice.
+struct pending_key_chars_t
+{
+    ULONGLONG tick = 0;
+    wchar_t chars[4] = {};
+    int count = 0;
+};
+
+std::mutex g_pending_chars_mutex;
+std::deque<pending_key_chars_t> g_pending_chars;
+std::atomic<bool> g_logged_char_fallback{false};
+
+void note_key_for_char_fallback(WPARAM vk, LPARAM lparam)
+{
+    BYTE state[256] = {};
+    if (!GetKeyboardState(state))
+        return;
+    const bool ctrl = (state[VK_CONTROL] & 0x80) != 0;
+    const bool alt = (state[VK_MENU] & 0x80) != 0;
+    if (ctrl != alt) // Ctrl+key and Alt+key are shortcuts; Ctrl+Alt is AltGr and does type
+        return;
+
+    wchar_t buffer[8] = {};
+    const UINT scan = static_cast<UINT>((lparam >> 16) & 0xFF);
+    // Flag 0x4 leaves the keyboard's dead-key state untouched.
+    const int count = ToUnicodeEx(static_cast<UINT>(vk), scan, state, buffer, 4, 0x4, GetKeyboardLayout(0));
+    if (count <= 0)
+        return;
+
+    pending_key_chars_t entry;
+    entry.tick = GetTickCount64();
+    for (int i = 0; i < count && i < 4; ++i)
+    {
+        if (buffer[i] >= 0x20 && buffer[i] != 0x7F) // control characters (Enter, Tab...) come from key events
+            entry.chars[entry.count++] = buffer[i];
+    }
+    if (entry.count == 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(g_pending_chars_mutex);
+    if (g_pending_chars.size() < 64)
+        g_pending_chars.push_back(entry);
+}
+
+void note_native_char(WPARAM character)
+{
+    std::lock_guard<std::mutex> lock(g_pending_chars_mutex);
+    for (auto it = g_pending_chars.begin(); it != g_pending_chars.end(); ++it)
+    {
+        for (int i = 0; i < it->count; ++i)
+        {
+            if (static_cast<WPARAM>(it->chars[i]) == character)
+            {
+                g_pending_chars.erase(it);
+                return;
+            }
+        }
+    }
+}
+
+// Called once per frame by the render thread before ImGui::NewFrame().
+void flush_synthesized_chars()
+{
+    std::lock_guard<std::mutex> lock(g_pending_chars_mutex);
+    if (g_pending_chars.empty())
+        return;
+    ImGuiIO& io = ImGui::GetIO();
+    const ULONGLONG now = GetTickCount64();
+    while (!g_pending_chars.empty())
+    {
+        const pending_key_chars_t& entry = g_pending_chars.front();
+        const ULONGLONG age = now - entry.tick;
+        if (age < 40) // give the native WM_CHAR a moment to arrive and cancel this entry
+            break;
+        if (age <= 1000)
+        {
+            for (int i = 0; i < entry.count; ++i)
+                io.AddInputCharacterUTF16(static_cast<ImWchar16>(entry.chars[i]));
+            if (!g_logged_char_fallback.exchange(true))
+                LOGF("Graphics", "WM_CHAR was not delivered for a key press; typed characters are synthesized");
+        }
+        g_pending_chars.pop_front();
+    }
+}
 } // namespace
 
 void module::core::graphics::c_graphics::toggle_ui_from_webview()
@@ -1532,6 +1628,11 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
     const bool persistent_mode = module::core::graphics::ui::c_ui::has_persistent_overlay();
     if ((show_ui || persistent_mode) && ImGui::GetCurrentContext())
     {
+        if (msg == WM_KEYDOWN)
+            note_key_for_char_fallback(wparam, lparam);
+        else if (msg == WM_CHAR)
+            note_native_char(wparam);
+
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam);
 
         if (show_ui)
