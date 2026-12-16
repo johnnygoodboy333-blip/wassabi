@@ -9,9 +9,9 @@
 namespace ModuleInfo
 {
 // Executor & branding identity
-inline const char* ExecutorName = XORSTR_STATIC("Orion");
-inline constexpr const wchar_t* ExecutorNameW = L"Orion";
-inline const char* BrandTitle = XORSTR_STATIC("ORION");
+inline const char* ExecutorName = XORSTR_STATIC("SherSploitt");
+inline constexpr const wchar_t* ExecutorNameW = L"SherSploitt";
+inline const char* BrandTitle = XORSTR_STATIC("SHERSPLOITT");
 inline constexpr const char* Version = ORION_VERSION;
 inline constexpr const char* VersionLabel = "v" ORION_VERSION;
 
@@ -31,7 +31,7 @@ inline constexpr const char* ChecksumsAssetName = "SHA256SUMS.txt";
 // Auto-update configuration
 inline const char* RepoSlug = XORSTR_STATIC("llevel/dihh");
 inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/llevel/dihh/releases/latest");
-inline const char* UpdaterUserAgent = XORSTR_STATIC("Orion-Updater");
+inline const char* UpdaterUserAgent = XORSTR_STATIC("SherSploitt-Updater");
 
 // HTTP identity headers
 inline const char* ExecutorUserAgent = XORSTR_STATIC("Orion/1.0");
@@ -45,6 +45,8 @@ inline constexpr const char* DecompilerUrl = "http://127.0.0.1:3000/decompile/ra
 inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 
 // Environment & paths
+// Folder under %APPDATA% that holds the workspace. Kept as "Orion" so existing scripts are not orphaned.
+inline const char* DataDirName = XORSTR_STATIC("Orion");
 inline const char* HiddenGuiName = XORSTR_STATIC("OrionHiddenGui");
 inline constexpr const char* WorkspaceSubdir = "workspace";
 inline constexpr const char* AutoExecSubdir = "autoexec";
