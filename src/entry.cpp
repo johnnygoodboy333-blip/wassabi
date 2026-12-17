@@ -145,7 +145,7 @@ void MainThread(HMODULE hModule)
     TpHandler::Initialize();
 
     module::core::graphics::graphics->initialize();
-    module::core::graphics::ui::c_ui::queue_toast("Orion", "Welcome to Orion");
+    module::core::graphics::ui::c_ui::queue_toast("SherSploitt", "Welcome to SherSploitt");
 }
 
 // Called by the emulator (see orion::emu_api::ATTACH_EXPORT) on its loader

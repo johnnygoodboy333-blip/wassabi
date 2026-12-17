@@ -1818,13 +1818,13 @@ pcall(function()
     pcall(function()
         local logService = game:GetService("LogService")
         if logService and typeof(logService.Info) == "function" then
-            logService:Info("Orion Ready")
+            logService:Info("SherSploitt is in this client :)")
             logged = true
         end
     end)
     if not logged then
         local out = (typeof(print) == "function") and print or warn
-        pcall(out, "Orion Ready")
+        pcall(out, "SherSploitt is in this client :)")
     end
 end)
 )LUA";
