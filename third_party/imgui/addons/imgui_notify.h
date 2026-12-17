@@ -98,13 +98,13 @@ public:
 			case ImGuiToastType_None:
 				return NULL;
 			case ImGuiToastType_Success:
-				return "Orion";
+				return "SherSploitt";
 			case ImGuiToastType_Warning:
-				return "Orion";
+				return "SherSploitt";
 			case ImGuiToastType_Error:
-				return "Orion";
+				return "SherSploitt";
 			case ImGuiToastType_Info:
-				return "Orion";
+				return "SherSploitt";
 			default:
 				return NULL;
 			}
