@@ -289,7 +289,7 @@ bool ApplyPendingUpdate()
             std::lock_guard<std::mutex> lock(g_PendingMutex);
             g_Pending.available = false;
         }
-        LOGF("Updater", "Updated Orion to %s; restart Roblox to apply", pending.tagName.c_str());
+        LOGF("Updater", "Updated SherSploitt to %s; restart Roblox to apply", pending.tagName.c_str());
         SetStatusMessage("Update " + pending.tagName + " ready (restart)");
     }
     else
