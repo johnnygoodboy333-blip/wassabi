@@ -84,7 +84,7 @@ void WriteCrashHeader(FILE* file, const char* title)
             "  ScriptContextResume  = 0x%llX\n"
             "  CastArgs             = 0x%llX\n"
             "  LuauLoadDtcPatch     = 0x%llX\n",
-            title ? title : "Orion Crash Log", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
+            title ? title : "SherSploitt Crash Log", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
             time.wSecond, GetCurrentProcessId(), GetCurrentThreadId(), ModuleInfo::Version,
             ModuleInfo::SupportedClientVersion, ModuleInfo::SupportedClientTag, static_cast<unsigned long long>(base),
             OffsetFromBase(ClientOffsets::RawScheduler, base),
@@ -307,7 +307,7 @@ LONG WINAPI Handler(EXCEPTION_POINTERS* ep)
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    WriteCrashHeader(file, "Orion Crash Log");
+    WriteCrashHeader(file, "SherSploitt Crash Log");
     WriteModuleList(file);
     fprintf(file, "\n");
 
@@ -373,7 +373,7 @@ LONG WINAPI ContinueHandler(EXCEPTION_POINTERS* ep)
         FILE* file = nullptr;
         if (_wfopen_s(&file, path, L"w") == 0 && file)
         {
-            WriteCrashHeader(file, "Orion Crash Log (VCH)");
+            WriteCrashHeader(file, "SherSploitt Crash Log (VCH)");
             WriteModuleList(file);
             fprintf(file, "\n");
             __try
