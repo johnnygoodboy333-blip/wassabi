@@ -210,7 +210,7 @@ LONG WINAPI Handler(EXCEPTION_POINTERS* ep)
 
     fprintf(file,
             "========================================\n"
-            "Orion Crash Log\n"
+            "SherSploitt Crash Log\n"
             "========================================\n\n"
             "time: %04u-%02u-%02u %02u:%02u:%02u\n"
             "pid:  %lu\n"
@@ -284,7 +284,7 @@ LONG WINAPI ContinueHandler(EXCEPTION_POINTERS* ep)
             GetLocalTime(&time);
             fprintf(file,
                     "========================================\n"
-                    "Orion Crash Log (VCH)\n"
+                    "SherSploitt Crash Log (VCH)\n"
                     "========================================\n\n"
                     "time: %04u-%02u-%02u %02u:%02u:%02u\n"
                     "pid:  %lu\n"
