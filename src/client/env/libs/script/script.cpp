@@ -39,6 +39,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <unordered_set>
@@ -1139,6 +1140,7 @@ std::vector<GCObject*> CollectGCObjectsOfType(lua_State* L, int targetType)
 // (150ms, capped at 1s of continuous pause); a watchdog thread restores the
 // saved threshold when the grace expires.
 static std::mutex gcPauseMutex;
+static std::condition_variable gcPauseCv;
 static bool gcPauseActive = false;
 static bool gcPauseSnapshotDone = false;
 static size_t gcPauseSavedThreshold = 0;
@@ -1153,8 +1155,10 @@ static void gcPauseWatchdog()
     gcWatchdogRunning.store(true);
     for (;;)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        std::lock_guard<std::mutex> lock(gcPauseMutex);
+        std::unique_lock<std::mutex> lock(gcPauseMutex);
+        // Sleep until a pause begins instead of waking 500 times a second forever.
+        gcPauseCv.wait(lock, [] { return gcPauseActive; });
+        gcPauseCv.wait_for(lock, std::chrono::milliseconds(2));
         if (!gcPauseActive || !gcPauseGlobal)
             continue;
         const auto now = std::chrono::steady_clock::now();
@@ -1190,6 +1194,7 @@ static void gcPauseBegin(global_State* g)
     gcPauseGlobal = g;
     gcPauseSnapshotDone = false;
     g->GCthreshold = SIZE_MAX;
+    gcPauseCv.notify_one();
 }
 
 static void gcPauseExtend()

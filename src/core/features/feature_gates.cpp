@@ -65,6 +65,18 @@ PolledMarker& AutoUpdateMarker()
     return marker;
 }
 
+PolledMarker& OthMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
+PolledMarker& RaknetMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
 PolledMarker& AutoExecMarker()
 {
     static PolledMarker marker;
@@ -112,12 +124,12 @@ void SetMarkerPresent(const wchar_t* name, bool present)
 
 bool OthEnabled()
 {
-    return !MarkerPresent(L"oth.off");
+    return !PollMarker(OthMarker(), L"oth.off");
 }
 
 bool RaknetEnabled()
 {
-    return !MarkerPresent(L"raknet.off");
+    return !PollMarker(RaknetMarker(), L"raknet.off");
 }
 
 bool Logs()
@@ -143,11 +155,13 @@ bool AutoExecEnabled()
 void SetOthEnabled(bool enabled)
 {
     SetMarkerPresent(L"oth.off", !enabled);
+    UpdatePolledMarker(OthMarker(), !enabled);
 }
 
 void SetRaknetEnabled(bool enabled)
 {
     SetMarkerPresent(L"raknet.off", !enabled);
+    UpdatePolledMarker(RaknetMarker(), !enabled);
 }
 
 void SetLogsEnabled(bool enabled)
