@@ -956,6 +956,15 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
             // hidden/faded out; so does the welcome splash (own fade).
             if (list == splash_list || ImGui::IsNotificationDrawList(list))
                 continue;
+            if (list->VtxBuffer.Size == 0)
+                continue;
+            if (clamped <= 0.0f)
+            {
+                // Menu fully closed: no float math, just clear the alpha byte.
+                for (int v = 0; v < list->VtxBuffer.Size; ++v)
+                    list->VtxBuffer[v].col &= ~IM_COL32_A_MASK;
+                continue;
+            }
             for (int v = 0; v < list->VtxBuffer.Size; ++v)
             {
                 ImDrawVert& vertex = list->VtxBuffer[v];
