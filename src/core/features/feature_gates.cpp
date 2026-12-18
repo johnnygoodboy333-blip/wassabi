@@ -77,6 +77,12 @@ PolledMarker& AutoUpdateMarker()
     return marker;
 }
 
+PolledMarker& OthMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
 PolledMarker& AutoExecMarker()
 {
     static PolledMarker marker;
@@ -136,7 +142,7 @@ void SetMarkerPresent(const wchar_t* name, bool present)
 
 bool OthEnabled()
 {
-    return !MarkerPresent(L"oth.off");
+    return !PollMarker(OthMarker(), L"oth.off");
 }
 
 bool RaknetEnabled()
@@ -182,6 +188,7 @@ bool FpsOverlayEnabled()
 void SetOthEnabled(bool enabled)
 {
     SetMarkerPresent(L"oth.off", !enabled);
+    UpdatePolledMarker(OthMarker(), !enabled);
 }
 
 void SetRaknetEnabled(bool enabled)
