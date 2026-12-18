@@ -1236,14 +1236,22 @@ static bool ExecuteGameImpl()
     g_StepPhase.store("Raknet", std::memory_order_release);
     if (FeatureGates::RaknetEnabled() || FeatureGates::NetEnabled())
     {
-        if (!Raknet::hooked)
+        // Job lookups walk every task job and VirtualQuery each one, so retry the
+        // hook / diagnostic scan at most twice a second instead of every frame.
+        static ULONGLONG s_lastRaknetProbeTick = 0;
+        const ULONGLONG probeNow = GetTickCount64();
+        if (probeNow - s_lastRaknetProbeTick >= 500)
         {
-            if (uintptr_t peerJob = task_scheduler::GetJobByTypeName(ClientOffsets::RakNet::JobNameSend, 0))
-                Raknet::InitializeHook(peerJob);
+            s_lastRaknetProbeTick = probeNow;
+            if (!Raknet::hooked)
+            {
+                if (uintptr_t peerJob = task_scheduler::GetJobByTypeName(ClientOffsets::RakNet::JobNameSend, 0))
+                    Raknet::InitializeHook(peerJob);
+            }
+            if (Raknet::NeedsDiagScan())
+                Raknet::DiagScan(Shared::ExploitThread,
+                                 task_scheduler::GetJobByTypeName(ClientOffsets::RakNet::JobNameRecv, 0));
         }
-        if (Raknet::NeedsDiagScan())
-            Raknet::DiagScan(Shared::ExploitThread,
-                             task_scheduler::GetJobByTypeName(ClientOffsets::RakNet::JobNameRecv, 0));
         Raknet::ProcessCallbacks(Shared::ExploitThread);
     }
     RemoteSpy::Tick(Shared::ExploitThread);
