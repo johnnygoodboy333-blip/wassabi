@@ -1162,9 +1162,9 @@ static int tracked_fire_connection(lua_State* ls)
         for (int i = 1; i <= nargs; ++i)
             lua_pushvalue(ls, i);
         if (nargs > 0)
-            lua_xmove(ls, co, nargs);
+            lua_xmove(ls, co, static_cast<int>(nargs));
 
-        lua_resume(co, ls, nargs);
+        lua_resume(co, ls, static_cast<int>(nargs));
     }
     lua_pop(ls, 1);
 
@@ -1315,11 +1315,11 @@ int fireclickdetector(lua_State* L)
 
     if (strcmp(EventName, ("MouseClick")) == 0)
     {
-        Roblox::FireMouseClick(detector, FireDistance, player);
+        Roblox::FireMouseClick(detector, static_cast<float>(FireDistance), player);
     }
     else if (strcmp(EventName, ("RightMouseClick")) == 0)
     {
-        Roblox::FireRightMouseClick(detector, FireDistance, player);
+        Roblox::FireRightMouseClick(detector, static_cast<float>(FireDistance), player);
     }
     else if (strcmp(EventName, ("MouseHoverEnter")) == 0)
     {

@@ -16,6 +16,7 @@ int makereadonly(lua_State* L);
 int makewriteable(lua_State* L);
 int getnamecallmethod(lua_State* L);
 int hookmetamethod(lua_State* L);
+int restoremetamethod(lua_State* L);
 
 void register_lib(lua_State* L);
 } // namespace Metatable

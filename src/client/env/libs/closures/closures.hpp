@@ -161,6 +161,7 @@ int restorefunction(lua_State* L);
 int newcclosure(lua_State* L);
 int newlclosure(lua_State* L);
 int isnewcclosure(lua_State* L);
+int getwrappedoriginal(lua_State* L);
 int isfunctionhooked(lua_State* L);
 int clonefunction(lua_State* L);
 int iscclosure(lua_State* L);

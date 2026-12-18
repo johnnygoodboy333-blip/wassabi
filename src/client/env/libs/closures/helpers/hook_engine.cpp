@@ -1662,6 +1662,33 @@ int isnewcclosure(lua_State* L)
     lua_pushboolean(L, WrappedClosures.count(closure) > 0);
     return 1;
 }
+
+int getwrappedoriginal(lua_State* L)
+{
+    if (lua_type(L, 1) != LUA_TFUNCTION)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    Closure* closure = clvalue(index2addr(L, 1));
+    int ref = LUA_NOREF;
+    {
+        std::shared_lock<std::shared_mutex> lk(NewCClosureMutex);
+        auto it = NewCClosureRefs.find(closure);
+        if (it != NewCClosureRefs.end())
+            ref = it->second.FunctionRef;
+    }
+
+    if (ref == LUA_NOREF)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    lua_getref(L, ref);
+    return 1;
+}
 int isfunctionhooked(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);

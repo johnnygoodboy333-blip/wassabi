@@ -1375,7 +1375,8 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
         case WM_XBUTTONDBLCLK:
         case WM_MOUSEWHEEL:
         case WM_MOUSEHWHEEL:
-            return true;
+        case WM_SETCURSOR:
+            return TRUE;
         // Let WM_KEYUP / WM_SYSKEYUP / mouse-up messages pass through so Roblox
         // never gets stuck thinking a key or button is still held down.
         default:

@@ -269,6 +269,31 @@ inline int hookmetamethod(lua_State* L)
     return 2;
 }
 
+inline int restoremetamethod(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    luaL_checktype(L, 2, LUA_TSTRING);
+
+    if (!lua_getmetatable(L, 1))
+        luaL_argerror(L, 1, ("object has no metatable"));
+
+    const int mta = lua_gettop(L);
+    const char* method = lua_tostring(L, 2);
+    lua_rawgetfield(L, mta, method);
+
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 2);
+        luaL_argerror(L, 2, ("metamethod is not a function"));
+    }
+
+    lua_pushcfunction(L, Closures::restorefunction, ("restoremetamethod"));
+    lua_pushvalue(L, -2);
+    lua_call(L, 1, 0);
+    lua_pop(L, 2);
+    return 0;
+}
+
 int iswritable(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -350,6 +375,7 @@ int isprotected(lua_State* L)
 void register_lib(lua_State* L)
 {
     Environment->make_global(L, ("hookmetamethod"), hookmetamethod, Metatable::funcnameinc++);
+    Environment->make_global(L, ("restoremetamethod"), restoremetamethod, Metatable::funcnameinc++);
     Environment->make_global(L, ("getnamecallmethod"), getnamecallmethod, Metatable::funcnameinc++);
     Environment->make_global(L, ("setnamecallmethod"), setnamecallmethod, Metatable::funcnameinc++);
     Environment->make_global(L, ("setreadonly"), setreadonly, Metatable::funcnameinc++);

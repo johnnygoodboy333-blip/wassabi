@@ -983,6 +983,9 @@ int L_New(lua_State* L)
 
     {
         std::lock_guard<std::recursive_mutex> lk(g_mutex);
+        constexpr size_t kMaxDrawings = 16384;
+        if (g_objects.size() >= kMaxDrawings)
+            luaL_error(L, ("drawing limit reached; remove drawings or call cleardrawcache"));
         obj->slot = g_objects.size();
         g_objects.push_back(obj);
         g_lookup.emplace(obj->id, obj);

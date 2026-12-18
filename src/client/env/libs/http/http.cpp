@@ -107,11 +107,10 @@ std::string module::core::environment::c_http::get_hwid()
         if (GetCurrentHwProfile(&hw_info))
         {
             std::wstring w_guid(hw_info.szHwProfileGuid);
-            std::string guid(w_guid.begin(), w_guid.end());
-            for (char c : guid)
+            for (wchar_t wc : w_guid)
             {
-                if (c != '{' && c != '}' && c != '-')
-                    clean += c;
+                if (wc != L'{' && wc != L'}' && wc != L'-')
+                    clean += static_cast<char>(wc);
             }
         }
 
