@@ -45,7 +45,7 @@ inline constexpr const char* DecompilerUrl = "http://127.0.0.1:3000/decompile/ra
 inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 
 // Environment & paths
-// Folder under %APPDATA% used only as the workspace fallback when the module path is unknown (the normal workspace sits next to Module.dll).
+// Name of the shared data folder (Roblox/Versions/<DataDirName>: Workspace, Scripts, settings). Kept separate from ExecutorName on purpose.
 inline const char* DataDirName = XORSTR_STATIC("shersploitt.gg");
 inline const char* HiddenGuiName = XORSTR_STATIC("SherSploittHiddenGui");
 inline constexpr const char* WorkspaceSubdir = "workspace";
