@@ -12,8 +12,11 @@
 #include <lstate.h>
 #include <lualib.h>
 
+#include <cwctype>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <vector>
 
 namespace Filesystem
 {
@@ -153,64 +156,140 @@ wchar_t* GetRoot(wchar_t* buf)
     return buf;
 }
 
+struct WriteHandleEntry
+{
+    std::wstring key;
+    HANDLE handle;
+};
+
+struct WriteHandleCache
+{
+    std::mutex mutex;
+    std::vector<WriteHandleEntry> entries;
+
+    ~WriteHandleCache()
+    {
+        for (auto& entry : entries)
+            CloseHandle(entry.handle);
+    }
+};
+
+WriteHandleCache& GetWriteHandleCache()
+{
+    static WriteHandleCache cache;
+    return cache;
+}
+
+std::wstring MakeWriteCacheKey(const wchar_t* path)
+{
+    std::wstring key(path ? path : L"");
+    for (wchar_t& ch : key)
+        ch = (wchar_t)towlower(ch);
+    return key;
+}
+
+// Keeps recently written files open. Standards test loggers (and anything else
+// that rewrites the same file repeatedly) otherwise pay CreateFile/CloseHandle
+// and a full metadata update on every single call.
+HANDLE OpenCachedWriteHandle(WriteHandleCache& cache, const std::wstring& key, const wchar_t* path)
+{
+    for (size_t i = 0; i < cache.entries.size(); ++i)
+    {
+        if (cache.entries[i].key != key)
+            continue;
+        HANDLE h = cache.entries[i].handle;
+        if (i + 1 != cache.entries.size())
+        {
+            WriteHandleEntry entry = std::move(cache.entries[i]);
+            cache.entries.erase(cache.entries.begin() + i);
+            cache.entries.push_back(std::move(entry));
+        }
+        return h;
+    }
+
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        // Only create missing parent directories when the direct open fails;
+        // doing it on every write adds a pile of syscalls to hot file-writing
+        // loops.
+        wchar_t parent[MAX_PATH_W];
+        wcscpy_s(parent, path);
+        wchar_t* slash = wcsrchr(parent, L'\\');
+        if (slash)
+        {
+            *slash = L'\0';
+            wchar_t* start = parent;
+            if (parent[0] && parent[1] == L':' && parent[2] == L'\\')
+                start = parent + 3;
+            for (wchar_t* p = start; *p; p++)
+            {
+                if (*p != L'\\')
+                    continue;
+                *p = L'\0';
+                if (*parent)
+                    CreateDirectoryW(parent, nullptr);
+                *p = L'\\';
+            }
+            CreateDirectoryW(parent, nullptr);
+        }
+        h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (h == INVALID_HANDLE_VALUE)
+        return INVALID_HANDLE_VALUE;
+
+    constexpr size_t MAX_CACHED_WRITE_HANDLES = 16;
+    if (cache.entries.size() >= MAX_CACHED_WRITE_HANDLES)
+    {
+        CloseHandle(cache.entries.front().handle);
+        cache.entries.erase(cache.entries.begin());
+    }
+    cache.entries.push_back({key, h});
+    return h;
+}
+
+void CloseAllCachedWriteHandles()
+{
+    WriteHandleCache& cache = GetWriteHandleCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    for (auto& entry : cache.entries)
+        CloseHandle(entry.handle);
+    cache.entries.clear();
+}
+
 bool FileIO(const wchar_t* path, char** data, size_t* len, const char* writeData, size_t writeLen, bool append)
 {
     if (writeData)
     {
-        HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, append ? OPEN_ALWAYS : CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-        {
-            // Only create missing parent directories when the direct open
-            // fails; doing it on every write adds a pile of syscalls to hot
-            // file-writing loops.
-            wchar_t parent[MAX_PATH_W];
-            wcscpy_s(parent, path);
-            wchar_t* slash = wcsrchr(parent, L'\\');
-            if (slash)
-            {
-                *slash = L'\0';
-                wchar_t* start = parent;
-                if (parent[0] && parent[1] == L':' && parent[2] == L'\\')
-                    start = parent + 3;
-                for (wchar_t* p = start; *p; p++)
-                {
-                    if (*p != L'\\')
-                        continue;
-                    *p = L'\0';
-                    if (*parent)
-                        CreateDirectoryW(parent, nullptr);
-                    *p = L'\\';
-                }
-                CreateDirectoryW(parent, nullptr);
-            }
-            h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, append ? OPEN_ALWAYS : CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, nullptr);
-        }
+        WriteHandleCache& cache = GetWriteHandleCache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        HANDLE h = OpenCachedWriteHandle(cache, MakeWriteCacheKey(path), path);
         if (h == INVALID_HANDLE_VALUE)
             return false;
-        if (append)
-            SetFilePointer(h, 0, nullptr, FILE_END);
+
+        LARGE_INTEGER offset{};
+        if (!SetFilePointerEx(h, offset, nullptr, append ? FILE_END : FILE_BEGIN))
+            return false;
 
         size_t off = 0;
         while (off < writeLen)
         {
             DWORD chunk = (DWORD)std::min<size_t>(writeLen - off, 0x7ffff000), written = 0;
             if (!WriteFile(h, writeData + off, chunk, &written, nullptr) || !written)
-            {
-                CloseHandle(h);
                 return false;
-            }
             off += written;
         }
-        CloseHandle(h);
+        if (!append && !SetEndOfFile(h))
+            return false;
         return true;
     }
 
     *data = nullptr;
     *len = 0;
-    HANDLE h =
-        CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE)
         return false;
 
@@ -760,6 +839,7 @@ int delfile(lua_State* L)
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY))
         return Err(L, ("File does not exist"));
+    CloseAllCachedWriteHandles();
     if (!DeleteFileW(path))
         return Err(L, ("Failed to delete file"));
     return 0;
@@ -827,6 +907,7 @@ int delfolder(lua_State* L)
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
         return Err(L, ("Folder does not exist"));
+    CloseAllCachedWriteHandles();
     if (!DeleteFolder(path))
         return Err(L, ("Failed to remove folder"));
     return 0;
@@ -852,6 +933,7 @@ int copyfile(lua_State* L)
         return Err(L, ("Source and destination are the same file"));
     if (!EnsureParentDirectory(dst))
         return Err(L, ("Failed to create destination folder"));
+    CloseAllCachedWriteHandles();
     if (!CopyFileW(src, dst, FALSE))
         return Err(L, ("Failed to copy file"));
     return 0;
@@ -879,6 +961,7 @@ int movefile(lua_State* L)
     if (!srcIsDir && !EnsureParentDirectory(dst))
         return Err(L, ("Failed to create destination folder"));
 
+    CloseAllCachedWriteHandles();
     if (!MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING))
         return Err(L, ("Failed to move file"));
     return 0;
@@ -922,6 +1005,7 @@ int renamefile(lua_State* L)
     if (!_wcsicmp(src, dst))
         return 0;
 
+    CloseAllCachedWriteHandles();
     if (!MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING))
         return Err(L, ("Failed to rename file"));
     return 0;
@@ -1077,6 +1161,7 @@ int writecustomasset(lua_State* L)
     if (!parent.empty() && !std::filesystem::exists(parent, ec))
         std::filesystem::create_directories(parent, ec);
 
+    CloseAllCachedWriteHandles();
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out.is_open())
         return Err(L, ("failed to open file for writing"));
