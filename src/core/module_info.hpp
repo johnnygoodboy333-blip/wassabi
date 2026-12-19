@@ -24,7 +24,8 @@ inline constexpr const char* ChecksumsAssetName = "SHA256SUMS.txt";
 
 // Auto-update configuration
 inline const char* RepoSlug = XORSTR_STATIC("johnnygoodboy333-blip/wassabi");
-inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/johnnygoodboy333-blip/wassabi/releases/latest");
+inline const char* AutoUpdateUrl =
+    XORSTR_STATIC("https://api.github.com/repos/johnnygoodboy333-blip/wassabi/releases/latest");
 inline const char* UpdaterUserAgent = XORSTR_STATIC("SherSploitt-Updater");
 
 // HTTP identity headers
@@ -39,7 +40,8 @@ inline constexpr const char* DecompilerUrl = "http://127.0.0.1:3000/decompile/ra
 inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 
 // Environment & paths
-// Folder under %APPDATA% used only as the workspace fallback when the module path is unknown (the normal workspace sits next to Module.dll).
+// Folder under %APPDATA% used only as the workspace fallback when the module path is unknown (the normal workspace sits
+// next to Module.dll).
 inline const char* DataDirName = XORSTR_STATIC("shersploitt.gg");
 inline const char* HiddenGuiName = XORSTR_STATIC("SherSploittHiddenGui");
 inline constexpr const char* WorkspaceSubdir = "workspace";
