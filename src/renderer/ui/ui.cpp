@@ -5950,27 +5950,31 @@ void module::core::graphics::ui::c_ui::draw()
         }
     }
 
-    static uint64_t last_explorer_request_tick = 0;
-    // Only scan the full DataModel while the Explorer tab is actually visible.
-    // When the UI is hidden (or another tab is open) the cached snapshot stays
-    // valid, so we avoid needless full-tree scans that stall the game thread.
-    if (c_graphics::show_ui && active_view == 5)
+    // The DataModel scan walks every instance on the game thread, so it is never
+    // run on a timer. It runs when the Explorer tab is opened (if the cached
+    // snapshot is stale), when there is no snapshot yet, after an edit that
+    // changes the tree, or when the Refresh button is pressed.
     {
-        const uint64_t explorer_now = GetTickCount64();
-        if (!g_tree_refresh_pending.load(std::memory_order_acquire))
+        static bool explorer_was_visible = false;
+        const bool explorer_visible = c_graphics::show_ui && active_view == 5;
+        if (explorer_visible && !g_tree_refresh_pending.load(std::memory_order_acquire))
         {
+            const uint64_t explorer_now = GetTickCount64();
             auto snap_now = tree_get_snapshot();
             const bool force_refresh = g_tree_force_refresh.exchange(false);
-            if (force_refresh || !snap_now || explorer_now - last_explorer_request_tick > 15000)
-            {
-                last_explorer_request_tick = explorer_now;
+            const bool just_opened = !explorer_was_visible;
+            const bool stale_on_open = just_opened && snap_now && explorer_now - snap_now->fetched_tick > 10000;
+            if (force_refresh || !snap_now || stale_on_open)
                 tree_request_refresh();
-            }
         }
+        explorer_was_visible = explorer_visible;
     }
 
+    // Script folders are only needed by the script sidebar; rescan at most every 2 s
+    // and only while that sidebar is on screen.
     const auto now = std::chrono::steady_clock::now();
-    if (cached_scripts.empty() || now - last_scan > std::chrono::seconds(1))
+    if (c_graphics::show_ui && active_view == 0 &&
+        (last_scan == std::chrono::steady_clock::time_point{} || now - last_scan > std::chrono::seconds(2)))
     {
         cached_scripts = collect_explorer_scripts();
         last_scan = now;
