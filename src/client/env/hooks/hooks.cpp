@@ -200,6 +200,19 @@ std::shared_mutex g_blockListMutex;
 std::set<std::string, std::less<>> g_disabled_funcs;
 std::set<std::string, std::less<>> g_disabled_services;
 
+// Entries added for recent abuse vectors stay visible in Settings > Blocklist
+// but start disabled, so scripts which need them keep working until blocked.
+const char* const kDefaultDisabledFuncNames[] = {
+    "ListFilesInFolderAsync", "OpenFileInWebBrowser", "OpenFolder",
+    "RevealFileInFolder",     "SendInternalAsync",    "SendAsync",
+    "PromptJoinAsync",
+};
+const char* const kDefaultDisabledServiceNames[] = {
+    "FileManagerService",
+    "TextChatService",
+    "CaptureService",
+};
+
 std::filesystem::path BlockListConfigPath()
 {
     if (!Shared::workspace_folder.empty())
@@ -215,6 +228,7 @@ void SaveBlockListConfigLocked()
     try
     {
         nlohmann::json root;
+        root["schema"] = 3;
         root["disabled_functions"] = nlohmann::json::array();
         for (const auto& name : g_disabled_funcs)
             root["disabled_functions"].push_back(name);
@@ -239,30 +253,49 @@ void LoadBlockListConfig()
     g_disabled_funcs.clear();
     g_disabled_services.clear();
 
+    int schema_version = 0;
     const auto path = BlockListConfigPath();
-    if (path.empty())
-        return;
-    try
+    if (!path.empty())
     {
-        std::ifstream in(path, std::ios::binary);
-        if (!in)
-            return;
-        const auto root = nlohmann::json::parse(in);
-        const auto load = [](const nlohmann::json& value, std::set<std::string, std::less<>>& target)
+        try
         {
-            if (!value.is_array())
-                return;
-            for (const auto& item : value)
-                if (item.is_string())
-                    target.insert(item.get<std::string>());
-        };
-        if (root.contains("disabled_functions"))
-            load(root["disabled_functions"], g_disabled_funcs);
-        if (root.contains("disabled_services"))
-            load(root["disabled_services"], g_disabled_services);
+            std::ifstream in(path, std::ios::binary);
+            if (in)
+            {
+                const auto root = nlohmann::json::parse(in);
+                schema_version = root.value("schema", 0);
+                const auto load = [](const nlohmann::json& value, std::set<std::string, std::less<>>& target)
+                {
+                    if (!value.is_array())
+                        return;
+                    for (const auto& item : value)
+                        if (item.is_string())
+                            target.insert(item.get<std::string>());
+                };
+                if (root.contains("disabled_functions"))
+                    load(root["disabled_functions"], g_disabled_funcs);
+                if (root.contains("disabled_services"))
+                    load(root["disabled_services"], g_disabled_services);
+            }
+        }
+        catch (...)
+        {
+        }
     }
-    catch (...)
+
+    // Old or missing configs don't know about the default-off entries.
+    if (schema_version < 2)
     {
+        for (const char* name : kDefaultDisabledFuncNames)
+            g_disabled_funcs.insert(name);
+        for (const char* name : kDefaultDisabledServiceNames)
+            g_disabled_services.insert(name);
+    }
+    else if (schema_version == 2)
+    {
+        // Schema 2 predates CaptureService being default-off; keep the rest of
+        // the user's explicit service choices intact.
+        g_disabled_services.insert("CaptureService");
     }
 }
 
