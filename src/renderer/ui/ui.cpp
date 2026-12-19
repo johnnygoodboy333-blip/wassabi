@@ -4309,7 +4309,7 @@ void tool_apply_highlight(lua_State* L, int inst_idx)
         "local inst = ...\n"
         "local ok, hl = pcall(function()\n"
         "    local h = Instance.new('Highlight')\n"
-        "    h.Name = 'OrionSelection'\n"
+        "    h.Name = 'SherSploittSelection'\n"
         "    h.Adornee = inst\n"
         "    h.FillColor = Color3.fromRGB(85, 150, 255)\n"
         "    h.FillTransparency = 0.72\n"
