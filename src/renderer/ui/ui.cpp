@@ -7027,7 +7027,7 @@ void module::core::graphics::ui::c_ui::draw()
                                         c_graphics::capturing_toggle_key.load(std::memory_order_acquire);
                                     row_text("Toggle keybind",
                                              listening ? "Press any key to bind (Esc to cancel)"
-                                                       : "Primary key to show/hide Orion overlay",
+                                                       : "Primary key to show/hide SherSploitt overlay",
                                              ry);
                                     const std::string btn_label = listening ? "Press key..." : toggle_key_name;
                                     const float kb_w = 96.0f * scale;
@@ -7675,7 +7675,7 @@ void module::core::graphics::ui::c_ui::draw()
                                                   &si_cfg.instanceTimeoutMs, 100, 10000, "%d ms", ry, false);
                                     ry += row_h;
                                     if (toggle_row("##si_progress_window", "Progress window",
-                                                   "Show the floating ORION SAVE INSTANCE window with cancel button",
+                                                   "Show the floating SHERSPLOITT SAVE INSTANCE window with cancel button",
                                                    &si_cfg.showProgressWindow, ry, true))
                                         si_flush_save();
                                     y = top + card_h + 8.0f * scale;
