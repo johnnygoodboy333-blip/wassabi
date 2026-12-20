@@ -353,9 +353,12 @@ local function push(kind, ...)
     if #buf > 500 then table.remove(buf, 1) end
 end
 genv.__mcp_io = genv.__mcp_io or {}
+-- Capture the output for the caller AND pass it through to the real print/warn
+-- so it still shows up in the game's console and any console UI.
+local realPrint, realWarn = print, warn
 genv.__mcp_io[id] = {
-    print = function(...) push("print", ...) end,
-    warn = function(...) push("warn", ...) end,
+    print = function(...) push("print", ...) return realPrint(...) end,
+    warn = function(...) push("warn", ...) return realWarn(...) end,
 }
 genv.__mcp_io[id - 20] = nil
 local prefix = "local print, warn = __mcp_io[" .. tostring(id) .. "].print, __mcp_io[" .. tostring(id) .. "].warn; "
