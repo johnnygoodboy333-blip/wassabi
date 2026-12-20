@@ -41,6 +41,7 @@ struct HookRecord
     int HookRef = LUA_NOREF;
     Closure* OriginalClosure = nullptr;
     bool PreserveFrameIdentity = false;
+    bool RestorePending = false;
     std::vector<HookLayer> Layers;
 };
 

@@ -185,6 +185,18 @@ struct DisabledSlotState
 inline std::unordered_map<std::uintptr_t, DisabledSlotState> g_disabled_slot_funcs;
 inline uint64_t g_disconnected_generation = 0;
 
+// Fallback disconnect tracking for connections without a writable Lua function
+// slot (notably Signal:Wait connections). Entry is validated against the
+// connection's weak object / wait thread so a recycled node is not hidden.
+struct ExtraDisconnectedState
+{
+    std::uintptr_t weakObj;
+    lua_State* waitThread;
+};
+inline std::unordered_map<std::uintptr_t, ExtraDisconnectedState> g_extra_disconnected;
+
+static lua_State* get_wait_thread(std::uintptr_t signalPtr);
+
 static std::uintptr_t get_weak_object_via_chain(std::uintptr_t signalPtr)
 {
     std::uintptr_t val0 = 0;
@@ -321,13 +333,26 @@ static void refresh_connection_generation()
     {
         g_disconnected_generation = generation;
         g_disabled_slot_funcs.clear();
+        g_extra_disconnected.clear();
     }
 }
 
 static bool connection_is_disconnected(std::uintptr_t connection)
 {
     refresh_connection_generation();
-    return connection_has_disconnect_marker(connection);
+    if (connection_has_disconnect_marker(connection))
+        return true;
+    if (!connection)
+        return false;
+    auto it = g_extra_disconnected.find(connection);
+    if (it == g_extra_disconnected.end())
+        return false;
+    const ExtraDisconnectedState state = it->second;
+    const bool live = (state.weakObj && get_weak_object_ptr(connection) == state.weakObj) ||
+                      (state.waitThread && get_wait_thread(connection) == state.waitThread);
+    if (!live)
+        g_extra_disconnected.erase(it);
+    return live;
 }
 
 static bool disabled_state_is_live(std::uintptr_t connection, const DisabledSlotState& state)
@@ -507,6 +532,11 @@ static void spawn_signal_callback(lua_State* L, int callbackIndex, int argumentS
 
 static lua_State* get_wait_thread(std::uintptr_t signalPtr);
 
+namespace Signals
+{
+static bool fire_foreign_function(lua_State* source, lua_State* owner, Closure* function, int firstArg, int argCount);
+}
+
 static bool try_resume_waiting_connection(lua_State* L, connection_struct* con, bool deferred)
 {
     if (!con || !con->connection)
@@ -559,7 +589,18 @@ static int conn_fire(lua_State* L)
         lua_State* thread = get_connection_thread(weak_ref);
         const bool foreign = thread ? (thread->global->mainthread != L->global->mainthread) : false;
         if (foreign)
+        {
+            // Connection made inside another Luau state (Actor): invoke its
+            // handler on the owning state instead of dropping the Fire.
+            Closure* fn = get_connection_function(weak_ref);
+            if (fn && fn->tt == LUA_TFUNCTION)
+            {
+                const int argc = lua_gettop(L) - 1;
+                if (Signals::fire_foreign_function(L, thread, fn, 2, argc))
+                    g_fired_connections.insert(con->connection);
+            }
             return 0;
+        }
         function = get_connection_function(weak_ref);
     }
 
@@ -731,6 +772,8 @@ static int conn_disconnect(lua_State* L)
     con->IsValid = false;
 
     mark_connection_disconnected(con->connection);
+    refresh_connection_generation();
+    g_extra_disconnected[con->connection] = {get_weak_object_ptr(con->connection), get_wait_thread(con->connection)};
     int unrefId = LUA_NOREF;
     {
         std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
@@ -2045,6 +2088,12 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                         lua_xmove(L, co, 1);
                     }
                     lua_resume(co, L, argCount - 1);
+                    if (con && con->connection)
+                    {
+                        set_enabled(con, 0);
+                        con->IsValid = false;
+                        g_fired_connections.insert(con->connection);
+                    }
                     fired++;
                 }
             }

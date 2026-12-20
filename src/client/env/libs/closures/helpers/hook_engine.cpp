@@ -50,6 +50,7 @@ std::unordered_map<Proto*, ProtoHookBackup> HookedProtos;
 std::unordered_map<Proto*, Proto*> ClonedProtoOrigins;
 std::unordered_map<Closure*, NewCClosureRecord> NewCClosureRefs;
 std::unordered_set<Closure*> WrappedClosures;
+static std::unordered_map<Closure*, lua_Continuation> PendingRestoreCont;
 static std::shared_mutex NewCClosureMutex;
 std::unordered_map<global_State*, int> LuaHookDispatcherRefs;
 static std::recursive_mutex g_hookWriteMutex;
@@ -60,6 +61,7 @@ std::unordered_map<void*, SignalRecord> SignalRecords;
 int DebugInfoOriginalRef = LUA_NOREF;
 static lua_CFunction OrigDebugInfoFn = nullptr;
 static lua_CFunction OrigDebugTracebackFn = nullptr;
+static lua_CFunction OrigErrorFn = nullptr;
 int InvokeOriginalRef = LUA_NOREF;
 bool InvokeHookInstalled = false;
 std::unordered_set<Closure*> HardenedErrorFrames;
@@ -122,10 +124,6 @@ bool LayerHasHandle(lua_State* L, const HookLayer& layer, int handleIndex)
 // releases it.
 inline std::unordered_map<Closure*, int> HiddenClosureRefs;
 
-// Saved original environment for closures that had their env replaced
-// by HideClosure. UnhideClosure restores it.
-inline std::unordered_map<Closure*, void*> HiddenClosureOrigEnvs;
-
 void ResetLibraryState()
 {
     {
@@ -142,6 +140,7 @@ void ResetLibraryState()
     ClonedProtoOrigins.clear();
     NewCClosureRefs.clear();
     WrappedClosures.clear();
+    PendingRestoreCont.clear();
     {
         std::lock_guard<std::mutex> lk(NamecallFramesMutex);
         NamecallFrames.clear();
@@ -153,10 +152,10 @@ void ResetLibraryState()
     DebugInfoOriginalRef = LUA_NOREF;
     OrigDebugInfoFn = nullptr;
     OrigDebugTracebackFn = nullptr;
+    OrigErrorFn = nullptr;
     HiddenClosures.clear();
     HiddenLevels.clear();
     HiddenClosureRefs.clear();
-    HiddenClosureOrigEnvs.clear();
     HardenedErrorFrames.clear();
     ProtectedClosures.clear();
 }
@@ -173,29 +172,9 @@ void HideClosure(lua_State* L, Closure* cl)
     incr_top(L);
     HiddenClosureRefs[cl] = lua_ref(L, -1);
     lua_pop(L, 1);
-
-    // Save the original env and replace it with a bare empty table so
-    // getfenv(cl) can no longer echo the script environment back.
-    //
-    // Executor closures are excluded. Their env is the one they run on -
-    // a hidden Lua closure with a stripped env resolves every global to
-    // nil the moment it is called, and getfenv of it hands back an empty
-    // table instead of the real one (getgenv, loadstring, every library
-    // function we ship). Game closures are the ones a probe reads the
-    // script environment out of, so those still get stripped. Our own
-    // trampolines do not depend on this: PushOldTrampoline sets a bare
-    // env on them explicitly before hiding.
-    if (!IsExecutorClosure(cl) && cl->env && HiddenClosureOrigEnvs.find(cl) == HiddenClosureOrigEnvs.end())
-    {
-        HiddenClosureOrigEnvs[cl] = cl->env;
-        // push the closure, set a bare env, pop
-        luaC_threadbarrier(L);
-        setclvalue(L, L->top, cl);
-        incr_top(L);
-        lua_newtable(L);
-        lua_setfenv(L, -2);
-        lua_pop(L, 1);
-    }
+    // Keep the closure's environment untouched: a hidden function still has
+    // to run with its arguments and return values intact (setstackhidden docs).
+    // Only its stack frames are hidden, via HiddenClosures / frame filters.
 }
 
 void HideClosure(lua_State* L, Closure* hidden, Closure*)
@@ -216,16 +195,6 @@ void UnhideClosure(lua_State* L, Closure* cl)
         if (L)
             lua_unref(L, ref->second);
         HiddenClosureRefs.erase(ref);
-    }
-
-    // Restore the original environment that HideClosure saved
-    auto envIt = HiddenClosureOrigEnvs.find(cl);
-    if (envIt != HiddenClosureOrigEnvs.end())
-    {
-        cl->env = static_cast<decltype(cl->env)>(envIt->second);
-        if (L && cl->env)
-            luaC_objbarrier(L, cl, cl->env);
-        HiddenClosureOrigEnvs.erase(envIt);
     }
 }
 
@@ -382,6 +351,16 @@ bool RestoreNamecallAtom(lua_State* L)
         NamecallFrames.erase(found);
         return false;
     }
+    {
+        // A nested namecall can enter the restored __namecall target while the
+        // outer hooked namecall is still on the stack. The VM has just placed
+        // the inner call's atom on L; do not overwrite it with the outer one.
+        const int depth = int(L->ci - L->base_ci);
+        const auto& top = frames.back();
+        if (top.Depth < depth && L->namecall && L->ci && L->ci->func && ttisfunction(L->ci->func) &&
+            clvalue(L->ci->func) == top.Target)
+            return false;
+    }
     L->namecall = frames.back().Atom;
     return true;
 }
@@ -534,6 +513,37 @@ int DispatchContinuation(lua_State* L, int status)
             lua_remove(L, 1);
         if (!ok)
             ThrowFormattedDispatcherError(L);
+    }
+    return lua_gettop(L);
+}
+
+// Continuation kept on a hooked C closure that gets restored while it is
+// still executing. Restoring its original continuation mid-call would make
+// the VM run that continuation against the dispatcher's stack and mangle
+// the return value / error. Keep the dispatcher-compatible continuation for
+// this activation and only swap the original continuation back once the VM
+// has finished the call.
+static int DeferredRestoreContinuation(lua_State* L, int status)
+{
+    EndNamecallFrame(L);
+    const int ciDepth = int(L->ci - L->base_ci);
+    if (PopBuiltinPcallFrameIfMatch(L, ciDepth))
+    {
+        const bool ok = lua_gettop(L) >= 1 && lua_toboolean(L, 1) != 0;
+        if (lua_gettop(L) >= 1)
+            lua_remove(L, 1);
+        if (!ok)
+            ThrowFormattedDispatcherError(L);
+    }
+    Closure* current = curr_func(L);
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_hookWriteMutex);
+        auto it = PendingRestoreCont.find(current);
+        if (it != PendingRestoreCont.end())
+        {
+            current->c.cont = it->second;
+            PendingRestoreCont.erase(it);
+        }
     }
     return lua_gettop(L);
 }
@@ -1157,6 +1167,25 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
 
         if (hook == original)
         {
+            bool activeRestore = false;
+            lua_Continuation savedCont = nullptr;
+            if (target->isC && original->isC)
+            {
+                for (CallInfo* ci = L->ci; ci >= L->base_ci; --ci)
+                {
+                    if (ci->func && ttisfunction(ci->func) && clvalue(ci->func) == target)
+                    {
+                        activeRestore = true;
+                        break;
+                    }
+                }
+            }
+            if (activeRestore)
+            {
+                savedCont = original->c.cont;
+                PendingRestoreCont[target] = savedCont;
+            }
+
             if (target->isC != original->isC)
             {
                 auto targetWrapped = NewCClosureRefs.find(target);
@@ -1235,6 +1264,9 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
                 std::unique_lock<std::shared_mutex> lk(Shared::ExecutorClosuresMutex);
                 Shared::ExecutorClosures.erase(target);
             }
+
+            if (activeRestore)
+                target->c.cont = DeferredRestoreContinuation;
 
             return 1;
         }
@@ -2441,90 +2473,69 @@ void ensure_debug_traceback_hook(lua_State* L)
 static int error_hidden_wrapper(lua_State* L)
 {
     const int nargs = lua_gettop(L);
-    if (nargs >= 1 && lua_isstring(L, 1))
+    if (nargs >= 1 && lua_isstring(L, 1) && !HiddenClosures.empty())
     {
-        int level = (nargs >= 2 && !lua_isnil(L, 2)) ? static_cast<int>(luaL_checkinteger(L, 2)) : 1;
+        const int level = (nargs >= 2 && !lua_isnil(L, 2)) ? static_cast<int>(luaL_checkinteger(L, 2)) : 1;
         if (level > 0)
         {
-            if (!HiddenClosures.empty())
+            lua_Debug ar;
+            if (lua_getinfo(L, level, "f", &ar))
             {
-                lua_Debug ar;
-                if (lua_getinfo(L, level, "f", &ar))
+                Closure* cl = lua_isfunction(L, -1) ? clvalue(index2addr(L, -1)) : nullptr;
+                lua_pop(L, 1);
+                if (cl && HiddenClosures.contains(cl))
                 {
-                    Closure* cl = lua_isfunction(L, -1) ? clvalue(index2addr(L, -1)) : nullptr;
-                    lua_pop(L, 1);
-                    if (cl && HiddenClosures.contains(cl))
-                    {
-                        // Strip location prefix directly without calling back into error().
-                        lua_pushvalue(L, 1);
-                        lua_error(L);
-                        return 0;
-                    }
+                    // Error raised at a hidden frame: keep the message exactly as written.
+                    lua_pushvalue(L, 1);
+                    lua_error(L);
+                    return 0;
                 }
             }
-
-            // Compensate for this wrapper frame on the call stack when forwarding positive levels.
-            lua_pushvalue(L, 1);
-            lua_pushinteger(L, level + 1);
-            lua_rawgetfield(L, LUA_REGISTRYINDEX, ("__orion_orig_error"));
-            if (!lua_isfunction(L, -1) || clvalue(index2addr(L, -1))->c.f == error_hidden_wrapper)
-            {
-                lua_pop(L, 2);
-                lua_error(L);
-                return 0;
-            }
-            lua_insert(L, -3);
-            lua_call(L, 2, 0);
-            return 0;
         }
     }
 
-    lua_rawgetfield(L, LUA_REGISTRYINDEX, ("__orion_orig_error"));
-    if (!lua_isfunction(L, -1) || clvalue(index2addr(L, -1))->c.f == error_hidden_wrapper)
-    {
-        lua_pop(L, 1);
-        if (nargs >= 1)
-            lua_pushvalue(L, 1);
-        else
-            lua_pushstring(L, "error");
-        lua_error(L);
-        return 0;
-    }
-    lua_insert(L, 1);
-    lua_call(L, nargs, 0);
+    // Call the original C function directly in this C frame so stack levels
+    // stay identical to unhooked Roblox (no extra wrapper frame to compensate).
+    if (OrigErrorFn)
+        return OrigErrorFn(L);
+
+    if (nargs >= 1)
+        lua_pushvalue(L, 1);
+    else
+        lua_pushstring(L, "error");
+    lua_error(L);
     return 0;
 }
 
 inline void ensure_error_hook(lua_State* L)
 {
     const int top = lua_gettop(L);
+
+    // Patch the native error closure in place so captured references and game
+    // scripts see the hidden-frame filtering without adding a call frame.
+    auto patchErrorClosure = [&](Closure* cl)
+    {
+        if (!cl || !cl->isC || cl->c.f == error_hidden_wrapper)
+            return;
+        if (!OrigErrorFn)
+            OrigErrorFn = static_cast<lua_CFunction>(cl->c.f);
+        cl->c.f = error_hidden_wrapper;
+    };
+
     lua_getglobal(L, "error");
-    if (!lua_isfunction(L, -1))
-    {
-        lua_settop(L, top);
-        return;
-    }
-
-    Closure* errCl = clvalue(index2addr(L, -1));
-    if (errCl->isC && errCl->c.f == error_hidden_wrapper)
-    {
-        lua_settop(L, top);
-        return;
-    }
-
-    lua_rawgetfield(L, LUA_REGISTRYINDEX, ("__orion_orig_error"));
     if (lua_isfunction(L, -1))
-    {
-        lua_pop(L, 2); // existing orig + fetched err
-    }
-    else
-    {
-        lua_pop(L, 1);
-        lua_rawsetfield(L, LUA_REGISTRYINDEX, ("__orion_orig_error"));
-    }
-    lua_pushcclosurek(L, error_hidden_wrapper, ("error"), 0, nullptr);
-    lua_setglobal(L, "error");
+        patchErrorClosure(clvalue(index2addr(L, -1)));
     lua_settop(L, top);
+
+    if (L->global && L->global->mainthread && L->global->mainthread != L)
+    {
+        lua_State* ML = L->global->mainthread;
+        const int mTop = lua_gettop(ML);
+        lua_getglobal(ML, "error");
+        if (lua_isfunction(ML, -1))
+            patchErrorClosure(clvalue(index2addr(ML, -1)));
+        lua_settop(ML, mTop);
+    }
 }
 
 // Resolves argument 1 onto the top of the stack as a function value,
@@ -3443,7 +3454,6 @@ int compareclosures(lua_State* L)
 
 int setstackhidden(lua_State* L)
 {
-
     luaL_checkany(L, 1);
     const bool hidden = luaL_checkboolean(L, 2) != 0;
 

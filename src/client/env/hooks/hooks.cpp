@@ -345,12 +345,15 @@ void LoadBlockListConfig()
     }
 
     // Configs older than schema 4 predate the "only dangerous entries start
-    // blocked" policy; seed the unblocked defaults so nothing harmless is
-    // blocked on an existing install.
+    // blocked" policy. g_disabled_funcs / g_disabled_services hold entries whose
+    // block is disabled (allowed), so make sure every default-dangerous entry
+    // is NOT in those sets and therefore starts blocked. This also migrates
+    // old configs where dangerous functions like RetrieveCaptures were
+    // accidentally left unblocked.
     if (schema_version < 4)
     {
         for (const char* name : kDefaultDisabledFuncNames)
-            g_disabled_funcs.insert(name);
+            g_disabled_funcs.erase(name);
         for (const char* name : kDefaultDisabledServiceNames)
             g_disabled_services.insert(name);
     }
@@ -358,13 +361,14 @@ void LoadBlockListConfig()
     {
         // Schema 2 predates CaptureService being default-off; keep the rest of
         // the user's explicit service choices intact.
-        g_disabled_services.insert("CaptureService");
+        g_disabled_services.erase("CaptureService");
     }
 
     // Schemas before 4 were written while AvatarEditorService and friends were
     // hard-blocked, so existing configs carry them as "blocked" even though
-    // they are default-off now. Un-disable them unless the user explicitly
-    // re-enabled the block in a schema >= 4 config (Settings > Blocklist).
+    // they are default-off now. Make sure the default-dangerous services stay
+    // blocked unless the user explicitly re-enabled the block in a schema >= 4
+    // config (Settings > Blocklist).
     if (schema_version < 4)
     {
         for (const char* name : kDefaultDisabledServiceNames)
@@ -1007,9 +1011,6 @@ int namecall_hook(lua_State* L)
     const int entryNargs = lua_gettop(L);
     const bool executorState = is_executor_state(L);
 
-    if (!executorState && !has_hooked_c_closure() && Shared::HiddenGuiPtr.load(std::memory_order_acquire) == 0)
-        return RecordNamecallResult(L, entryNargs, original_namecall(L));
-
     std::string scratch;
     std::string_view key;
     if (L->namecall)
@@ -1021,6 +1022,21 @@ int namecall_hook(lua_State* L)
     }
 
     if (key.empty())
+        return RecordNamecallResult(L, entryNargs, original_namecall(L));
+
+    // Track RenderStep bindings from every state, including game scripts.
+    if (key == "BindToRenderStep")
+    {
+        Signals::RecordRenderStepBinding(L);
+        return RecordNamecallResult(L, entryNargs, original_namecall(L));
+    }
+    if (key == "UnbindFromRenderStep")
+    {
+        Signals::ForgetRenderStepBindingByArg(L);
+        return RecordNamecallResult(L, entryNargs, original_namecall(L));
+    }
+
+    if (!executorState && !has_hooked_c_closure() && Shared::HiddenGuiPtr.load(std::memory_order_acquire) == 0)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
 
     if (!executorState && Shared::HiddenGuiPtr.load(std::memory_order_acquire) != 0)
@@ -1122,16 +1138,6 @@ int namecall_hook(lua_State* L)
             return RecordNamecallResult(L, entryNargs, module::core::environment::c_http::http_post(L));
         else if (key == "GetObjects" || key == "GetObjectsAsync")
             return RecordNamecallResult(L, entryNargs, Miscellaneous::GetObjects(L));
-        else if (key == "BindToRenderStep")
-        {
-            Signals::RecordRenderStepBinding(L);
-            return RecordNamecallResult(L, entryNargs, original_namecall(L));
-        }
-        else if (key == "UnbindFromRenderStep")
-        {
-            Signals::ForgetRenderStepBindingByArg(L);
-            return RecordNamecallResult(L, entryNargs, original_namecall(L));
-        }
     }
 
     if (!has_hooked_c_closure() || (Shared::RobloxState && L->global != Shared::RobloxState->global))

@@ -523,8 +523,15 @@ int debug_getconstant(lua_State* L)
     // to stop, and returning nil there would loop forever.
     if (p->sizek <= 0)
     {
-        lua_pushnil(L);
-        return 1;
+        // A pcall-based enumeration stops on the first error. Returning nil
+        // successfully for every positive index makes an empty function loop
+        // forever, so only index 1 gets the legacy nil result.
+        if (idx == 1)
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        luaL_argerror(L, 2, ("index out of range"));
     }
     if (idx > p->sizek)
         luaL_argerror(L, 2, ("index out of range"));

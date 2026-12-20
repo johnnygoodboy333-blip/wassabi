@@ -1,0 +1,7 @@
+101 RCDATA "third_party\\monaco\\editor.html"
+102 RCDATA "third_party\\monaco\\vs\\loader.min.js"
+103 RCDATA "third_party\\monaco\\vs\\editor\\editor.main.js"
+104 RCDATA "third_party\\monaco\\vs\\editor\\editor.main.css"
+105 RCDATA "third_party\\monaco\\vs\\editor\\editor.main.nls.js"
+106 RCDATA "third_party\\monaco\\vs\\basic-languages\\lua\\lua.js"
+107 RCDATA "third_party\\monaco\\vs\\base\\browser\\ui\\codicons\\codicon\\codicon.ttf"

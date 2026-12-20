@@ -21,9 +21,9 @@ inline void Initialize()
         []()
         {
 #ifdef _DEBUG
-            OutputDebugStringA("[Isaeva] TpHandler: starting\n");
+            OutputDebugStringA("[Orion] TPHandler: starting\n");
 #endif
-            LOG_INFO("TpHandler", "Starting TeleportHandler...");
+            LOG_INFO("TPHandler", "Starting TPHandler...");
 
             task_scheduler::TeleportHandler();
         })

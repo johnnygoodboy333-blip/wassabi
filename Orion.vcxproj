@@ -44,7 +44,7 @@
     <Import Project="third_party\third_party.props" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros">
-    <OrionVersion Condition="'$(OrionVersion)' == ''">1.5.3</OrionVersion>
+    <OrionVersion Condition="'$(OrionVersion)' == ''">1.5.5</OrionVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='x64'">
     <TargetName>Module</TargetName>
@@ -237,6 +237,9 @@
   <ItemGroup>
     <Library Include="third_party\cpr\lib\cpr.lib" />
     <Library Include="third_party\curl\lib\libcurl_release.lib" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="monaco_bundle.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="DeployLocalDecompiler" AfterTargets="Build" Condition="'$(Platform)'=='x64'">

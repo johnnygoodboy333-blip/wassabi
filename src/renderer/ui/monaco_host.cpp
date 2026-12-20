@@ -315,13 +315,312 @@ std::wstring module_directory()
     return slash == std::wstring::npos ? std::wstring{} : dir.substr(0, slash + 1);
 }
 
+HMODULE module_handle()
+{
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&module_handle), &self))
+        return nullptr;
+    return self;
+}
+
+struct EmbeddedMonacoEntry
+{
+    int id;
+    const wchar_t* relative;
+};
+
+const EmbeddedMonacoEntry kEmbeddedMonaco[] = {
+    {101, L"editor.html"},
+    {102, L"vs\\loader.min.js"},
+    {103, L"vs\\editor\\editor.main.js"},
+    {104, L"vs\\editor\\editor.main.css"},
+    {105, L"vs\\editor\\editor.main.nls.js"},
+    {106, L"vs\\basic-languages\\lua\\lua.js"},
+    {107, L"vs\\base\\browser\\ui\\codicons\\codicon\\codicon.ttf"},
+};
+
+const char* const kEmbeddedMonacoStamp = "monaco-0.39.0-orion-1";
+
+bool ensure_directory(const std::wstring& path)
+{
+    if (path.empty())
+        return false;
+    if (CreateDirectoryW(path.c_str(), nullptr))
+        return true;
+    const DWORD err = GetLastError();
+    if (err == ERROR_ALREADY_EXISTS)
+    {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos)
+        return false;
+    if (!ensure_directory(path.substr(0, slash)))
+        return false;
+    if (CreateDirectoryW(path.c_str(), nullptr))
+        return true;
+    return GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+bool file_has_size(const std::wstring& path, DWORD size)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+        return false;
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return false;
+    return data.nFileSizeHigh == 0 && data.nFileSizeLow == size;
+}
+
+bool write_binary_file(const std::wstring& path, const void* data, DWORD size)
+{
+    const std::wstring tmp = path + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    const BYTE* p = static_cast<const BYTE*>(data);
+    DWORD remaining = size;
+    bool ok = true;
+    while (remaining > 0)
+    {
+        DWORD written = 0;
+        const DWORD chunk = remaining > (1u << 20) ? (1u << 20) : remaining;
+        if (!WriteFile(h, p, chunk, &written, nullptr) || written != chunk)
+        {
+            ok = false;
+            break;
+        }
+        p += chunk;
+        remaining -= chunk;
+    }
+    CloseHandle(h);
+    if (!ok)
+    {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::wstring executable_directory()
+{
+    wchar_t path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return {};
+    std::wstring dir(path);
+    const size_t slash = dir.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring{} : dir.substr(0, slash + 1);
+}
+
+std::wstring orion_folder_monaco()
+{
+    wchar_t local[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return {};
+    return std::wstring(local) + L"\\Roblox\\Versions\\Orion\\monaco";
+}
+
+std::wstring find_dll_path_for_resources(HMODULE mod)
+{
+    wchar_t path[MAX_PATH] = {};
+    if (mod && GetModuleFileNameW(mod, path, MAX_PATH) > 0)
+    {
+        const DWORD attrs = GetFileAttributesW(path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return path;
+    }
+    std::vector<std::wstring> candidates;
+    const std::wstring exeDir = executable_directory();
+    if (!exeDir.empty())
+        candidates.push_back(exeDir + L"Module.dll");
+    const std::wstring modDir = module_directory();
+    if (!modDir.empty() && modDir != exeDir)
+        candidates.push_back(modDir + L"Module.dll");
+    for (const auto& candidate : candidates)
+    {
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            return candidate;
+    }
+    return {};
+}
+
+bool extract_embedded_monaco(std::wstring& folder)
+{
+    HMODULE mod = module_handle();
+
+    // FindResourceW does not see resources of a module that was mapped without
+    // a loader entry. LoadLibraryExW(AS_DATAFILE) also returns the existing
+    // module when the same base name is already mapped, so copy the DLL to a
+    // unique temp name and map that copy as a data file instead.
+    HMODULE resMod = mod;
+    HMODULE dataMod = nullptr;
+    std::wstring tempCopy;
+    if (resMod && !FindResourceW(resMod, MAKEINTRESOURCEW(kEmbeddedMonaco[0].id), RT_RCDATA))
+    {
+        const std::wstring dllPath = find_dll_path_for_resources(mod);
+        if (!dllPath.empty())
+        {
+            wchar_t tempDir[MAX_PATH] = {};
+            const DWORD tn = GetTempPathW(MAX_PATH, tempDir);
+            if (tn > 0 && tn < MAX_PATH)
+            {
+                tempCopy =
+                    std::wstring(tempDir) + L"orion_monaco_res_" + std::to_wstring(GetCurrentProcessId()) + L".dll";
+                if (CopyFileW(dllPath.c_str(), tempCopy.c_str(), FALSE))
+                {
+                    dataMod = LoadLibraryExW(tempCopy.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+                    if (dataMod)
+                        resMod = dataMod;
+                }
+            }
+        }
+    }
+    if (!resMod)
+        return false;
+
+    const bool ok = [&]() -> bool
+    {
+        HRSRC probe = FindResourceW(resMod, MAKEINTRESOURCEW(kEmbeddedMonaco[0].id), RT_RCDATA);
+        if (!probe)
+        {
+            LOGF("Monaco", "embedded resources not found (mod=%p resMod=%p err=%lu)", static_cast<void*>(mod),
+                 static_cast<void*>(resMod), static_cast<unsigned long>(GetLastError()));
+            return false;
+        }
+
+        // Extract under Orion's folder first (Versions\Orion\monaco), then the
+        // Roblox version folder, then LOCALAPPDATA as a last resort.
+        std::vector<std::wstring> destinations;
+        const std::wstring orionMonaco = orion_folder_monaco();
+        if (!orionMonaco.empty())
+            destinations.push_back(orionMonaco);
+        const std::wstring exeDir = executable_directory();
+        if (!exeDir.empty())
+            destinations.push_back(exeDir + L"monaco");
+        {
+            wchar_t local[MAX_PATH] = {};
+            const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+            if (n > 0 && n < MAX_PATH)
+                destinations.push_back(std::wstring(local) + L"\\Orion\\monaco");
+        }
+        for (const auto& candidate : destinations)
+        {
+            if (ensure_directory(candidate))
+            {
+                folder = candidate;
+                break;
+            }
+        }
+        if (folder.empty())
+            return false;
+
+        const std::wstring stampPath = folder + L"\\bundle.version";
+        std::string stamp;
+        {
+            HANDLE h = CreateFileW(stampPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                char buf[128]{};
+                DWORD got = 0;
+                if (ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr))
+                    stamp.assign(buf, got);
+                CloseHandle(h);
+            }
+        }
+        const bool stampOk = stamp == kEmbeddedMonacoStamp;
+
+        for (const auto& entry : kEmbeddedMonaco)
+        {
+            const std::wstring path = folder + L"\\" + entry.relative;
+            const size_t slash = path.find_last_of(L"\\/");
+            if (slash != std::wstring::npos && !ensure_directory(path.substr(0, slash)))
+                return false;
+
+            HRSRC res = FindResourceW(resMod, MAKEINTRESOURCEW(entry.id), RT_RCDATA);
+            if (!res)
+            {
+                LOGF("Monaco", "embedded resource %d missing (err=%lu)", entry.id,
+                     static_cast<unsigned long>(GetLastError()));
+                return false;
+            }
+            const DWORD size = SizeofResource(resMod, res);
+            HGLOBAL loaded = LoadResource(resMod, res);
+            const void* data = loaded ? LockResource(loaded) : nullptr;
+            if (!data)
+            {
+                LOGF("Monaco", "embedded resource %d could not be loaded", entry.id);
+                return false;
+            }
+            if (stampOk && file_has_size(path, size))
+                continue;
+            if (!write_binary_file(path, data, size))
+            {
+                LOGF("Monaco", "failed to write %ls (err=%lu)", path.c_str(),
+                     static_cast<unsigned long>(GetLastError()));
+                return false;
+            }
+        }
+
+        if (!stampOk)
+        {
+            const DWORD stampLen = static_cast<DWORD>(strlen(kEmbeddedMonacoStamp));
+            write_binary_file(stampPath, kEmbeddedMonacoStamp, stampLen);
+        }
+        return GetFileAttributesW((folder + L"\\editor.html").c_str()) != INVALID_FILE_ATTRIBUTES;
+    }();
+    if (dataMod)
+        FreeLibrary(dataMod);
+    if (!tempCopy.empty())
+        DeleteFileW(tempCopy.c_str());
+    return ok;
+}
+
 bool map_local_monaco(ICoreWebView2* webview, std::wstring& folder)
 {
     if (!webview)
         return false;
-    folder = module_directory() + L"monaco";
-    if (folder.empty() || GetFileAttributesW((folder + L"\\editor.html").c_str()) == INVALID_FILE_ATTRIBUTES)
-        return false;
+    folder.clear();
+
+    // Keep supporting a manually placed monaco folder next to the DLL/exe or
+    // under Orion's folder.
+    std::vector<std::wstring> candidates;
+    const std::wstring orionMonaco = orion_folder_monaco();
+    if (!orionMonaco.empty())
+        candidates.push_back(orionMonaco);
+    const std::wstring modDir = module_directory();
+    const std::wstring exeDir = executable_directory();
+    if (!modDir.empty())
+        candidates.push_back(modDir + L"monaco");
+    if (!exeDir.empty())
+        candidates.push_back(exeDir + L"monaco");
+    for (const auto& candidate : candidates)
+    {
+        if (GetFileAttributesW((candidate + L"\\editor.html").c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            folder = candidate;
+            break;
+        }
+    }
+    if (folder.empty())
+    {
+        if (!extract_embedded_monaco(folder))
+        {
+            folder.clear();
+            return false;
+        }
+        LOGF("Monaco", "using embedded Monaco bundle at %ls", folder.c_str());
+    }
     ICoreWebView2_3* webview3 = nullptr;
     if (FAILED(webview->QueryInterface(IID_PPV_ARGS(&webview3))) || !webview3)
         return false;

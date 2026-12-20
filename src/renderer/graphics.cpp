@@ -15,6 +15,8 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -56,6 +58,36 @@ std::filesystem::path get_toggle_key_path()
     if (!Shared::workspace_folder.empty())
         return Shared::workspace_folder.parent_path() / "toggle_key.txt";
     return {};
+}
+
+void draw_fps_overlay(float scale)
+{
+    using namespace ImGui;
+    if (scale <= 0.0f)
+        scale = 1.0f;
+
+    static auto lastFrame = std::chrono::steady_clock::now();
+    static float averageMs = 16.6667f;
+    const auto now = std::chrono::steady_clock::now();
+    const float deltaMs = std::chrono::duration<float, std::milli>(now - lastFrame).count();
+    lastFrame = now;
+    if (deltaMs > 0.0f && deltaMs < 1000.0f)
+        averageMs += (deltaMs - averageMs) * 0.12f;
+    else if (deltaMs >= 1000.0f)
+        averageMs = 16.6667f;
+
+    char label[48];
+    std::snprintf(label, sizeof(label), "%d FPS  %.1f ms", static_cast<int>(1000.0f / averageMs + 0.5f), averageMs);
+    const ImVec2 textSize = CalcTextSize(label);
+    const float pad = 9.0f * scale;
+    const ImVec2 display = GetIO().DisplaySize;
+    const ImVec2 pos(display.x - pad - textSize.x, pad);
+
+    ImDrawList* list = GetForegroundDrawList();
+    list->AddRectFilled(ImVec2(pos.x - pad, pos.y - pad * 0.55f),
+                        ImVec2(pos.x + textSize.x + pad, pos.y + textSize.y + pad * 0.55f), IM_COL32(10, 12, 18, 185),
+                        6.0f * scale);
+    list->AddText(pos, IM_COL32(236, 244, 255, 255), label);
 }
 } // namespace
 
@@ -857,6 +889,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
 
     Drawing::RenderAll(ImGui::GetBackgroundDrawList());
     DrawingImmediate::RenderOverlay();
+
+    if (FeatureGates::FpsOverlayEnabled())
+        draw_fps_overlay(dpi_scale > 0.0f ? dpi_scale : 1.0f);
 
     if (!FeatureGates::InternalUI())
         show_ui = false;
