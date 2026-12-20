@@ -865,7 +865,8 @@ void Reset()
     Raknet::ResetHook(false);
 
     // ImGui belongs to the render thread; this runs on the game thread.
-    module::core::graphics::ui::c_ui::queue_toast("Teleport Handler", "Handler is working hard to keep this session running smoothly.");
+    module::core::graphics::ui::c_ui::queue_toast("Teleport Handler",
+                                                  "Handler is working hard to keep this session running smoothly.");
 }
 
 static int RunArmedTeleportScripts(lua_State*)
