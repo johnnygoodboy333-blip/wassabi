@@ -1031,7 +1031,7 @@ void module::core::graphics::ui::c_ui::close_tab(int index)
 void module::core::graphics::ui::c_ui::initialize()
 {
     if (!load_editor_tabs_from_disk())
-        add_tab("Untitled tab", "print(\"Orion ready\")");
+        add_tab("Untitled tab", "print(\"SherSploitt ready\")");
 }
 
 // Game console (LogService output shown under the editor)
