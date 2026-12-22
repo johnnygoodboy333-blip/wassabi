@@ -7101,9 +7101,10 @@ void module::core::graphics::ui::c_ui::draw()
                                                   "Skip an instance taking longer than this (ms)",
                                                   &si_cfg.instanceTimeoutMs, 100, 10000, "%d ms", ry, false);
                                     ry += row_h;
-                                    if (toggle_row("##si_progress_window", "Progress window",
-                                                   "Show the floating SHERSPLOITT SAVE INSTANCE window with cancel button",
-                                                   &si_cfg.showProgressWindow, ry, true))
+                                    if (toggle_row(
+                                            "##si_progress_window", "Progress window",
+                                            "Show the floating SHERSPLOITT SAVE INSTANCE window with cancel button",
+                                            &si_cfg.showProgressWindow, ry, true))
                                         si_flush_save();
                                     y = top + card_h + 8.0f * scale;
                                 }
