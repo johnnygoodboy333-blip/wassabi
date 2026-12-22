@@ -427,7 +427,7 @@ LONG WINAPI VehLogger(EXCEPTION_POINTERS* ep)
         FILE* file = nullptr;
         if (_wfopen_s(&file, path, L"a") == 0 && file)
         {
-            WriteCrashHeaderIfEmpty(file, "Orion VEH Log");
+            WriteCrashHeaderIfEmpty(file, "SherSploitt VEH Log");
             static char addr[512]{};
             GetModuleName(excAddr, addr, sizeof(addr));
             fprintf(file, "\n==== exception tid=%lu code=0x%08lX flags=0x%08lX addr=%s ====\n", GetCurrentThreadId(),
@@ -456,7 +456,7 @@ void WriteCrashNote(const char* reason)
     FILE* file = nullptr;
     if (_wfopen_s(&file, path, L"a") == 0 && file)
     {
-        WriteCrashHeaderIfEmpty(file, "Orion VEH Log");
+        WriteCrashHeaderIfEmpty(file, "SherSploitt VEH Log");
         SYSTEMTIME t{};
         GetLocalTime(&t);
         fprintf(file, "\n==== %s at %02u:%02u:%02u.%03u tid=%lu ====\n", reason ? reason : "abort/terminate", t.wHour,
