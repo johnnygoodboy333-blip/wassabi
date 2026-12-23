@@ -6621,7 +6621,7 @@ void module::core::graphics::ui::c_ui::draw()
                                         }
                                         else if (entry.kind == "system")
                                         {
-                                            label = "ORION";
+                                            label = ModuleInfo::BrandTitle;
                                             color = kTextMuted;
                                         }
                                         PushStyleColor(ImGuiCol_Text, color);
