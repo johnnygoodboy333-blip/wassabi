@@ -6129,7 +6129,7 @@ void module::core::graphics::ui::c_ui::draw()
                 float brand_x = origin.x + 14.0f * scale;
                 if (c_ui::orion_mark_atlas)
                 {
-                    const float mark_h = 16.0f * scale;
+                    const float mark_h = 18.0f * scale;
                     const float mark_w =
                         mark_h * static_cast<float>(orion_mark_width) / static_cast<float>(orion_mark_height);
                     dl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
@@ -8211,7 +8211,7 @@ void module::core::graphics::ui::c_ui::draw()
                             const ImVec2 logo_c(x + 40.0f * scale, top + 42.0f * scale);
                             if (c_ui::orion_mark_atlas)
                             {
-                                const float mw = 40.0f * scale;
+                                const float mw = 46.0f * scale;
                                 const float mh =
                                     mw * static_cast<float>(orion_mark_height) / static_cast<float>(orion_mark_width);
                                 sdl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
