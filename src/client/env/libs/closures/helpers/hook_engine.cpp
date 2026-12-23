@@ -470,8 +470,9 @@ static bool PopBuiltinPcallFrameIfMatch(lua_State* L, int ciDepth)
 inline int HookCDispatcher(lua_State* L);
 static const char* strip_error_location(const char* msg, size_t len, size_t& outLen);
 
-static void ThrowFormattedDispatcherError(lua_State* L)
+static void ThrowFormattedDispatcherError(lua_State* L, int callerWhereLevel = 1)
 {
+    EndNamecallFrame(L);
     if (lua_isstring(L, -1))
     {
         size_t len = 0;
@@ -488,13 +489,14 @@ static void ThrowFormattedDispatcherError(lua_State* L)
         }
         const bool isNewCC =
             cur && cur->isC && !isHookedTarget && cur->c.f != HookCDispatcher && WrappedClosures.contains(cur);
-        if (isNewCC)
+        const bool isCStackOverflow = strippedLen == 16 && std::memcmp(stripped, "C stack overflow", 16) == 0;
+        if (isNewCC && !isCStackOverflow)
         {
             lua_pushlstring(L, stripped, strippedLen);
         }
-        else if (hadLocation)
+        else if (hadLocation || isCStackOverflow)
         {
-            luaL_where(L, 1);
+            luaL_where(L, callerWhereLevel);
             lua_pushlstring(L, stripped, strippedLen);
             lua_concat(L, 2);
         }
@@ -591,12 +593,26 @@ struct BuiltinPcallDepthGuard
     }
 };
 
-static inline int call_referenced_function(lua_State* L, int ref, bool allowBuiltinPcall = true)
+static inline int call_referenced_function(lua_State* L, int ref, bool allowBuiltinPcall = true,
+                                           int callerWhereLevel = 1)
 {
+    // If the next C->Lua transition would reach LUAI_MAXCCALLS, raise from the
+    // dispatcher with the caller's source:line so Luau stack walkers do not lose
+    // the invoking frame (pusherror omits location when L->ci is a C frame).
+    if (L->nCcalls >= LUAI_MAXCCALLS - 1)
+    {
+        EndNamecallFrame(L);
+        luaL_where(L, callerWhereLevel);
+        lua_pushliteral(L, "C stack overflow");
+        lua_concat(L, 2);
+        lua_error(L);
+    }
+
     lua_checkstack(L, 3);
     lua_getref(L, ref);
     if (!lua_isfunction(L, -1))
     {
+        EndNamecallFrame(L);
         luaL_error(L, ("hookfunction: referenced value is not a function"));
     }
 
@@ -631,7 +647,7 @@ static inline int call_referenced_function(lua_State* L, int ref, bool allowBuil
         if (lua_gettop(L) >= 1)
             lua_remove(L, 1);
         if (!ok)
-            ThrowFormattedDispatcherError(L);
+            ThrowFormattedDispatcherError(L, callerWhereLevel);
         return lua_gettop(L);
     }
 
@@ -829,37 +845,63 @@ inline int NewCClosureDispatcher(lua_State* L)
 inline int HookCDispatcher(lua_State* L)
 {
     Closure* current = curr_func(L);
-    int fwdRes = 0;
-    if (TryForwardBadInstanceMetamethodCall(L, current, fwdRes))
-        return fwdRes;
 
     int hookRef = LUA_NOREF;
+    int originalRef = LUA_NOREF;
+    bool preserveFrame = false;
+    bool isNamecall = false;
     {
         std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
         auto it = HookRecords.find(current);
         if (it != HookRecords.end())
-            hookRef = it->second.HookRef;
-    }
-    if (hookRef == LUA_NOREF)
-    {
-        luaL_error(L, ("hookfunction: missing hook"));
+        {
+            const HookRecord& rec = it->second;
+            hookRef = rec.HookRef;
+            if (rec.OriginalClosure && rec.OriginalClosure->isC)
+            {
+                isNamecall = IsInstanceNamecallFunction(rec.OriginalClosure->c.f);
+                if (rec.PreserveFrameIdentity)
+                {
+                    preserveFrame = true;
+                    originalRef = rec.OriginalRef;
+                }
+            }
+        }
     }
 
-    return call_hook_body(L, hookRef);
+    if (preserveFrame && originalRef != LUA_NOREF)
+    {
+        const int nargs = lua_gettop(L);
+        const char* tn = nargs >= 1 ? luaL_typename(L, 1) : nullptr;
+        const bool badSelf = nargs < 1 || !tn || std::strcmp(tn, ("Instance")) != 0;
+        const bool badKey = isNamecall ? (L->namecall == nullptr) : (nargs < 2 || lua_type(L, 2) != LUA_TSTRING);
+        if (badSelf || badKey)
+        {
+            lua_getref(L, originalRef);
+            Closure* orig = to_closure(L, -1);
+            lua_pop(L, 1);
+            if (orig && orig->isC && orig->c.f)
+                return orig->c.f(L);
+        }
+    }
+
+    if (hookRef == LUA_NOREF)
+        luaL_error(L, ("hookfunction: missing hook"));
+
+    if (isNamecall)
+        BeginNamecallFrame(L, current);
+    const int result = call_referenced_function(L, hookRef);
+    if (isNamecall && result != C_CALL_YIELD)
+        EndNamecallFrame(L);
+    return result;
 }
 
 int HookLuaDispatcher(lua_State* L)
 {
-    // The dispatcher chunk resolves its target with debug.info(1, "f"),
-    // which is only an approximation: debug.info can be wrapped by the
-    // script environment or by our own frame-hiding layer, and then it
-    // reports the wrapper instead of the hooked closure. The closure
-    // running right now is the hooked target itself (its Proto was
-    // replaced by a per-target dispatcher), so key off that first and
-    // only fall back to the argument the chunk passed.
-    // The caller is the dispatcher chunk itself; because that chunk owns a
-    // per-target Proto, the Proto identifies the hook regardless of which
-    // closure instance is running it.
+    // The caller frame is the hooked Lua closure itself (its Proto was replaced
+    // by a per-target dispatcher chunk: `return __lunarium_hookfunction_dispatch(...)`).
+    // Keying off (L->ci - 1)->func directly avoids calling debug.info(1, "f") and
+    // shifting every argument with lua_remove(L, 1) on every hooked call.
     if (L->ci > L->base_ci)
     {
         TValue* callerValue = (L->ci - 1)->func;
@@ -868,38 +910,36 @@ int HookLuaDispatcher(lua_State* L)
             Closure* caller = clvalue(callerValue);
             if (caller && !caller->isC)
             {
-                int protoRef = LUA_NOREF;
+                int hookRef = LUA_NOREF;
+                bool isDispatcherProto = false;
                 {
                     std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
                     auto byProto = HookProtoRecords.find(caller->l.p);
                     if (byProto != HookProtoRecords.end())
-                        protoRef = byProto->second;
+                    {
+                        hookRef = byProto->second;
+                        isDispatcherProto = true;
+                    }
+                    else
+                    {
+                        auto it = HookRecords.find(caller);
+                        if (it != HookRecords.end())
+                            hookRef = it->second.HookRef;
+                    }
                 }
-                if (protoRef != LUA_NOREF)
-                {
-                    lua_remove(L, 1); // drop the target the chunk passed
-                    return call_referenced_function(L, protoRef, false);
-                }
+                if (hookRef != LUA_NOREF)
+                    return call_referenced_function(L, hookRef, false, isDispatcherProto ? 2 : 1);
             }
         }
     }
 
-    Closure* target = to_closure(L, 1);
-    lua_remove(L, 1);
+    luaL_error(L, ("hookfunction: missing Lua hook"));
+}
 
-    int hookRef = LUA_NOREF;
-    {
-        std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
-        auto it = HookRecords.find(target);
-        if (it != HookRecords.end())
-            hookRef = it->second.HookRef;
-    }
-    if (hookRef == LUA_NOREF)
-    {
-        luaL_error(L, ("hookfunction: missing Lua hook"));
-    }
-
-    return call_referenced_function(L, hookRef, false);
+static const std::string& HookDispatcherBytecode()
+{
+    static const std::string bytecode = Execution::CompileScript(("return __lunarium_hookfunction_dispatch(...)"));
+    return bytecode;
 }
 
 // Builds a fresh dispatcher proto for one hooked Lua target. Every target
@@ -928,8 +968,7 @@ static Proto* ensure_lua_hook_dispatcher_proto(lua_State* L)
         return proto;
     }
 
-    std::string bytecode =
-        Execution::CompileScript(("local f = debug.info(1, \"f\"); return __lunarium_hookfunction_dispatch(f, ...)"));
+    const std::string& bytecode = HookDispatcherBytecode();
     if (luau_load(L, ("=hookfunction"), bytecode.data(), bytecode.size(), NULL) != LUA_OK)
     {
         lua_error(L);
@@ -947,15 +986,14 @@ static Proto* ensure_lua_hook_dispatcher_proto(lua_State* L)
     return proto;
 }
 
-// Fresh dispatcher proto for one hooked Lua closure. Compiling the chunk
-// again gives it its own GC-owned Proto, and the original proto's
+// Fresh dispatcher proto for one hooked Lua closure. Loading the cached
+// bytecode gives it its own GC-owned Proto, and the original proto's
 // debugname is attached so debug.info(f, "n") reports the pre-hook name
 // natively (Function Type Conversion detection) with no debug.info
 // interception and no per-call overhead.
 static Proto* make_hook_dispatcher_proto(lua_State* L, Proto* nameSource)
 {
-    std::string bytecode =
-        Execution::CompileScript(("local f = debug.info(1, \"f\"); return __lunarium_hookfunction_dispatch(f, ...)"));
+    const std::string& bytecode = HookDispatcherBytecode();
     if (luau_load(L, ("=hookfunction"), bytecode.data(), bytecode.size(), NULL) != LUA_OK)
     {
         lua_error(L);
@@ -2398,6 +2436,10 @@ static int debug_traceback_wrapper(lua_State* L)
 
 void ensure_debug_info_hook(lua_State* L)
 {
+    static global_State* s_patchedGlobal = nullptr;
+    if (L && L->global && L->global == s_patchedGlobal && OrigDebugInfoFn)
+        return;
+
     const int top = lua_gettop(L);
 
     auto patchInfoClosure = [&](Closure* cl)
@@ -2431,10 +2473,16 @@ void ensure_debug_info_hook(lua_State* L)
         }
         lua_settop(ML, mTop);
     }
+    if (OrigDebugInfoFn && L)
+        s_patchedGlobal = L->global;
 }
 
 void ensure_debug_traceback_hook(lua_State* L)
 {
+    static global_State* s_patchedGlobal = nullptr;
+    if (L && L->global && L->global == s_patchedGlobal && OrigDebugTracebackFn)
+        return;
+
     const int top = lua_gettop(L);
 
     auto patchTbClosure = [&](Closure* cl)
@@ -2468,6 +2516,8 @@ void ensure_debug_traceback_hook(lua_State* L)
         }
         lua_settop(ML, mTop);
     }
+    if (OrigDebugTracebackFn && L)
+        s_patchedGlobal = L->global;
 }
 
 static int error_hidden_wrapper(lua_State* L)

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "ast",
+    "cfg",
+    "luau-lifter",
+    "restructure",
+    "tovek-ffi",
+]
+
+[workspace.package]
+edition = "2024"
+authors = [
+    "Mathias Pedersen <mathias.pedersen834@gmail.com>",
+    "Jujhar Singh <jujharsmc@gmail.com>",
+    "Amit Bashan <amit.bashan@icloud.com>",
+]
+
+[profile.release]
+debug = false
+strip = true
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -15,7 +15,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </p>
 
-> **Module version:** `1.5.10`
+> **Module version:** `1.6.1`
 > **Target client:** `0.751.0.7511602` (`version-c1f9d027352b4852 supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
@@ -164,7 +164,12 @@ Optional local Model Context Protocol server for AI tooling:
 
 - `saveinstance` / `saveplace` with `.rbxl` and `.rbxmx` output formats.
 - Root checkpoint resume support and checkpoint metadata.
-- `decompile` integration through the bundled `decompiler.exe`.
+- `decompile` integration through the embedded Tovek V3 static library (`third_party/tovek`, no helper executable).
+- supQ-compatible `decompile(target, options?)` with `DecompilerOptions.new()` and `DecompilerFormatter.new()`.
+  - Defaults: `SmartVariableRenamer`, `FunctionDeclarations`, `GuardClauses`, `ConstantFolding`, `ConditionalStructurer`, `TypeInference`, `RecoverInlinedCalls`, `Inliner`, `KnownConstants`, `StringInterpolation` = `true`; `DoBlockInsertionThreshold = 170`; `Formatter` is a `DecompilerFormatter`.
+  - Forwarded to Tovek: `Flags` / `DecompileFlags` / `decompile_flags`, `DontReuseVar`, `RecoverInlinedCalls = false` (`no-deinline`), and `Formatter.{IndentWidth, ColumnLimit, ParenthesizeConditions, AppendSemicolons}`.
+  - SaveInstance forwards the same option table through `SaveInstanceOptions.new().DecompilerOptions`.
+  - Tovek-owned lifting passes and formatter metadata toggles exist on the option table for API compatibility; only the passes Tovek exposes as flags can be changed.
 - `disassemble` with configurable output options.
 - API manifest metadata for functions and library tables.
 
@@ -456,7 +461,7 @@ Override the toolset or version when needed:
 msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /m /v:minimal
 
 # Custom version (default comes from src/core/module_info.hpp)
-msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.5.10 /m /v:minimal
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.1 /m /v:minimal
 ```
 
 `ORION_VERSION` in `src/core/module_info.hpp` is the single source of truth for the module version. `Orion.vcxproj` and `.github/workflows/release.yml` read it from there.
@@ -464,7 +469,17 @@ msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.5.1
 ### Build Outputs
 
 - `build/bin/x64/Release/Module.dll`
-- `build/bin/x64/Release/decompiler.exe`
+- `build/bin/x64/Release/Tovek-LICENSE.txt`
+
+The Luau decompiler (Tovek V3, MIT) is compiled as a Rust `staticlib`
+(`third_party/tovek/tovek_ffi.lib`) and linked directly into `Module.dll`; there
+is no `decompiler.exe` sidecar. A prebuilt library is checked in, and the source
+is vendored under `third_party/tovek`. Rebuild it with the pinned nightly
+toolchain when changing the wrapper:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File toolsuild_tovek.ps1
+```
 
 ### Generated Files
 
@@ -651,6 +666,7 @@ Additional compatibility references and research come from the executor communit
 
 ## Special thanks
 
+- **Kiet1308** and Tovek contributors for the embedded Luau decompiler (MIT)
 - **27km** for latestv12
 - **vinyx** for latestv9
 

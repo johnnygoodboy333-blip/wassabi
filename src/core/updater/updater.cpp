@@ -40,10 +40,8 @@ struct PendingUpdate
     bool available = false;
     std::string tagName;
     std::string dllUrl;
-    std::string decompilerUrl;
     std::string sigUrl;
     std::string expectedDllSha;
-    std::string expectedDecSha;
     std::filesystem::path dllPath;
 };
 
@@ -81,7 +79,7 @@ std::filesystem::path CurrentModulePath()
 void CleanupOldFiles(const std::filesystem::path& dir)
 {
     std::error_code ec;
-    for (const wchar_t* name : {L"Module.dll.old", L"Module.dll.tmp", L"decompiler.exe.old", L"decompiler.exe.tmp"})
+    for (const wchar_t* name : {L"Module.dll.old", L"Module.dll.tmp"})
     {
         const auto target = dir / name;
         if (std::filesystem::exists(target, ec))
@@ -306,13 +304,6 @@ bool ApplyPendingUpdate()
     SetStatusMessage("Updating " + pending.tagName + "...");
 
     bool ok = DownloadAndSwap(pending.dllPath, pending.dllUrl, pending.expectedDllSha, pending.sigUrl);
-    if (ok && !pending.decompilerUrl.empty())
-    {
-        const std::filesystem::path decPath = pending.dllPath.parent_path() / ModuleInfo::DecompilerFileNameW;
-        const std::string currentDecSha = FileSha256Hex(decPath);
-        if (pending.expectedDecSha.empty() || currentDecSha != pending.expectedDecSha)
-            DownloadAndSwap(decPath, pending.decompilerUrl, pending.expectedDecSha);
-    }
 
     if (ok)
     {
@@ -384,7 +375,6 @@ void RunUpdateCheck()
     }
 
     std::string dllUrl;
-    std::string decompilerUrl;
     std::string sumsUrl;
     std::string sigUrl;
     if (release.contains("assets") && release["assets"].is_array())
@@ -395,8 +385,6 @@ void RunUpdateCheck()
             const std::string url = asset.value("browser_download_url", "");
             if (name == ModuleInfo::ModuleAssetName)
                 dllUrl = url;
-            else if (name == ModuleInfo::DecompilerAssetName)
-                decompilerUrl = url;
             else if (name == ModuleInfo::ChecksumsAssetName)
                 sumsUrl = url;
             else if (name == Signature::SidecarAssetName)
@@ -422,8 +410,6 @@ void RunUpdateCheck()
 
     const std::string expectedDllSha =
         sums.count(ModuleInfo::ModuleAssetName) ? sums[ModuleInfo::ModuleAssetName] : std::string{};
-    const std::string expectedDecSha =
-        sums.count(ModuleInfo::DecompilerAssetName) ? sums[ModuleInfo::DecompilerAssetName] : std::string{};
 
     if (sameVersion)
     {
@@ -454,10 +440,8 @@ void RunUpdateCheck()
         g_Pending.available = true;
         g_Pending.tagName = tagName;
         g_Pending.dllUrl = dllUrl;
-        g_Pending.decompilerUrl = decompilerUrl;
         g_Pending.sigUrl = sigUrl;
         g_Pending.expectedDllSha = expectedDllSha;
-        g_Pending.expectedDecSha = expectedDecSha;
         g_Pending.dllPath = dllPath;
     }
 

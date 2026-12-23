@@ -31,7 +31,6 @@ VERSION_DIR: Path | None = Path(_ROBLOX_DIR_ENV).expanduser() if _ROBLOX_DIR_ENV
 PLAYER_LOGS = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
 MODULE_SRC = ROOT / "Module" / "x64" / "Release" / "Module.dll"
 TOKEN_PATH = Path(os.environ.get("LOCALAPPDATA", "")) / "Orion" / "port.token"
-DECOMPILER_SRC = ROOT / "Module" / "Dependencies" / "Tovek" / "decompiler.exe"
 OFFICIAL_SCRIPT = ROOT / "tests" / "sunc.lua"
 OUT_DIR = ROOT / "logs"
 EXPECTED_CHECKS = 86
@@ -107,8 +106,7 @@ def deploy() -> dict:
         raise RuntimeError(f"Missing Roblox dir: {VERSION_DIR}")
     subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         f"Copy-Item -LiteralPath '{MODULE_SRC}' -Destination '{VERSION_DIR / 'module.dll'}' -Force; "
-         f"if (Test-Path '{DECOMPILER_SRC}') {{ Copy-Item -LiteralPath '{DECOMPILER_SRC}' -Destination '{VERSION_DIR / 'decompiler.exe'}' -Force -ErrorAction SilentlyContinue }}"],
+         f"Copy-Item -LiteralPath '{MODULE_SRC}' -Destination '{VERSION_DIR / 'module.dll'}' -Force"],
         check=False, capture_output=True,
     )
     st = (VERSION_DIR / "module.dll").stat()

@@ -1,0 +1,10 @@
+[package]
+name = "tovek-ffi"
+version = "3.0.0-beta.1"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+luau-lifter = { path = "../luau-lifter" }

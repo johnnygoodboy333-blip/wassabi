@@ -791,7 +791,10 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
                 else if (key == "autoExec")
                     FeatureGates::SetAutoExecEnabled(value);
                 else if (key == "internalUI")
+                {
                     FeatureGates::SetInternalUIEnabled(value);
+                    module::core::graphics::c_graphics::set_ui_visible(value);
+                }
                 else if (key == "fpsOverlay")
                     FeatureGates::SetFpsOverlayEnabled(value);
                 else if (key == "mcp")

@@ -142,9 +142,6 @@ jobs:
           if (Test-Path "$outDir/Module.dll.sig") {
             Copy-Item "$outDir/Module.dll.sig" "$stageDir/Module.dll.sig"
           }
-          if (Test-Path "$outDir/decompiler.exe") {
-            Copy-Item "$outDir/decompiler.exe" "$stageDir/decompiler.exe"
-          }
           if (Test-Path "$outDir/Tovek-LICENSE.txt") {
             Copy-Item "$outDir/Tovek-LICENSE.txt" "$stageDir/Tovek-LICENSE.txt"
           }
@@ -156,19 +153,12 @@ jobs:
             $sigHash = (Get-FileHash "$stageDir/Module.dll.sig" -Algorithm SHA256).Hash.ToLower()
             $hashes += "$sigHash  Module.dll.sig"
           }
-          if (Test-Path "$stageDir/decompiler.exe") {
-            $decHash = (Get-FileHash "$stageDir/decompiler.exe" -Algorithm SHA256).Hash.ToLower()
-            $hashes += "$decHash  decompiler.exe"
-          }
           $hashes | Out-File -FilePath "$stageDir/SHA256SUMS.txt" -Encoding ascii
 
           Compress-Archive -Path "$stageDir/*" -DestinationPath "dist/SherSploitt-v$ver-x64.zip" -Force
           Copy-Item "$stageDir/Module.dll" "dist/Module.dll"
           if (Test-Path "$stageDir/Module.dll.sig") {
             Copy-Item "$stageDir/Module.dll.sig" "dist/Module.dll.sig"
-          }
-          if (Test-Path "$stageDir/decompiler.exe") {
-            Copy-Item "$stageDir/decompiler.exe" "dist/decompiler.exe"
           }
           if (Test-Path "$stageDir/Tovek-LICENSE.txt") {
             Copy-Item "$stageDir/Tovek-LICENSE.txt" "dist/Tovek-LICENSE.txt"
@@ -192,7 +182,6 @@ jobs:
           path: |
             dist/Module.dll
             dist/Module.dll.sig
-            dist/decompiler.exe
             dist/Tovek-LICENSE.txt
             dist/SherSploitt-v${{ steps.version.outputs.version }}-x64.zip
             dist/SHA256SUMS.txt
@@ -265,7 +254,6 @@ jobs:
           files: |
             dist/Module.dll
             dist/Module.dll.sig
-            dist/decompiler.exe
             dist/Tovek-LICENSE.txt
             dist/SherSploitt-v${{ steps.version.outputs.version }}-x64.zip
             dist/SHA256SUMS.txt

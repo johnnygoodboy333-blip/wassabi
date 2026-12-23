@@ -3,7 +3,7 @@
 #include "core/roblox/security/xorstr.hpp"
 
 #ifndef ORION_VERSION
-#define ORION_VERSION "1.5.10"
+#define ORION_VERSION "1.6.1"
 #endif
 
 namespace ModuleInfo
@@ -24,8 +24,6 @@ inline constexpr const char* SupportedClientTag = "version-c1f9d027352b4852";
 // Build & release artifacts
 inline constexpr const char* ModuleAssetName = "Module.dll";
 inline constexpr const wchar_t* ModuleFileNameW = L"Module.dll";
-inline constexpr const char* DecompilerAssetName = "decompiler.exe";
-inline constexpr const wchar_t* DecompilerFileNameW = L"decompiler.exe";
 inline constexpr const char* ChecksumsAssetName = "SHA256SUMS.txt";
 
 // Auto-update configuration
@@ -42,8 +40,6 @@ inline const char* UserIdentifierHeader = XORSTR_STATIC("SherSploitt-User-Identi
 // Local services & endpoints
 inline constexpr const char* CommHost = "127.0.0.1";
 inline constexpr const char* CommPort = "6969";
-inline constexpr const char* DecompilerUrl = "http://127.0.0.1:3000/decompile/raw";
-inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 
 // Environment & paths
 // Name of the shared data folder (Roblox/Versions/<DataDirName>: Workspace, Scripts, settings). Kept separate from

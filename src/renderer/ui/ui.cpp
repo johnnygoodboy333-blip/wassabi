@@ -5080,7 +5080,7 @@ void explorer_launch_decompile_thread(std::string bytecode, std::string script_n
             {
                 std::string message = "Decompile failed";
                 if (status > 0)
-                    message += " (HTTP " + std::to_string(status) + ")";
+                    message += " (status " + std::to_string(status) + ")";
                 message += ": " + source;
                 result.error = message;
             }
@@ -6142,10 +6142,14 @@ void module::core::graphics::ui::c_ui::draw()
                 dl->AddText(GetFont(), brand_sz, ImVec2(brand_x, origin.y + (topbar_h - brand_ts.y) * 0.5f),
                             kTextSecondary, ModuleInfo::ExecutorName);
 
-                // Center navigation: flat tab strip with a thin active underline.
+                // Center navigation: rounded segmented pill bar (matches external UI).
                 const char* nav_labels[5] = {"Editor", "Console", "Scripts", "Explorer", "Settings"};
                 const int nav_views[5] = {0, 1, 3, 5, 2};
-                const float nav_gap = 2.0f * scale;
+                const float nav_gap = 1.0f * scale;
+                const float nav_bar_pad = 3.0f * scale;
+                const float nav_bar_h = 34.0f * scale;
+                const float nav_btn_h = nav_bar_h - nav_bar_pad * 2.0f;
+                const float nav_y = origin.y + (topbar_h - nav_bar_h) * 0.5f;
                 float nav_w[5];
                 float nav_starts[5];
                 float nav_inner = 0.0f;
@@ -6165,21 +6169,12 @@ void module::core::graphics::ui::c_ui::draw()
                     }
                 }
 
-                for (int i = 0; i < 5; ++i)
-                {
-                    char nav_id[24];
-                    snprintf(nav_id, sizeof(nav_id), "##nav_%d", i);
-                    SetCursorScreenPos(ImVec2(nav_starts[i], origin.y));
-                    const bool atlas = (i == 0 || i == 1 || i == 4);
-                    const int atlas_icon = i == 0 ? ICON_CODE : (i == 1 ? ICON_TERMINAL : ICON_SETTINGS);
-                    const vec_icon fallback_icon =
-                        i == 2 ? vec_icon::browse : (i == 3 ? vec_icon::explorer : vec_icon::pulse);
-                    if (nav_pill_btn(nav_id, atlas, atlas_icon, fallback_icon, nav_labels[i], topbar_h, scale,
-                                     active_view == nav_views[i]))
-                        active_view = nav_views[i];
-                }
+                // Pill bar container + moving active highlight.
+                const ImVec2 bar_min(nav_x - nav_bar_pad, nav_y);
+                const ImVec2 bar_max(nav_x + nav_inner + nav_bar_pad, nav_y + nav_bar_h);
+                dl->AddRectFilled(bar_min, bar_max, IM_COL32(255, 255, 255, 10), nav_bar_h * 0.5f);
+                dl->AddRect(bar_min, bar_max, IM_COL32(255, 255, 255, 18), nav_bar_h * 0.5f, 0, 1.0f);
 
-                // Underline is stored relative to the nav row so moving the window carries it along.
                 float target_off = 0.0f;
                 float target_w = nav_w[0];
                 for (int i = 0; i < 5; ++i)
@@ -6204,10 +6199,31 @@ void module::core::graphics::ui::c_ui::draw()
                     nav_pill_w += (target_w - nav_pill_w) * k;
                 }
                 const float nav_pill_x = nav_x + nav_pill_off;
+                const float nav_pill_r = nav_btn_h * 0.5f;
+                dl->AddRectFilled(ImVec2(nav_pill_x, nav_y + nav_bar_pad),
+                                  ImVec2(nav_pill_x + nav_pill_w, nav_y + nav_bar_pad + nav_btn_h),
+                                  IM_COL32(255, 255, 255, 34), nav_pill_r);
+                dl->AddRect(ImVec2(nav_pill_x, nav_y + nav_bar_pad),
+                            ImVec2(nav_pill_x + nav_pill_w, nav_y + nav_bar_pad + nav_btn_h),
+                            IM_COL32(255, 255, 255, 26), nav_pill_r, 0, 1.0f);
+
+                for (int i = 0; i < 5; ++i)
+                {
+                    char nav_id[24];
+                    snprintf(nav_id, sizeof(nav_id), "##nav_%d", i);
+                    SetCursorScreenPos(ImVec2(nav_starts[i], nav_y + nav_bar_pad));
+                    const bool atlas = (i == 0 || i == 1 || i == 4);
+                    const int atlas_icon = i == 0 ? ICON_CODE : (i == 1 ? ICON_TERMINAL : ICON_SETTINGS);
+                    const vec_icon fallback_icon =
+                        i == 2 ? vec_icon::browse : (i == 3 ? vec_icon::explorer : vec_icon::pulse);
+                    if (nav_pill_btn(nav_id, atlas, atlas_icon, fallback_icon, nav_labels[i], nav_btn_h, scale,
+                                     active_view == nav_views[i]))
+                        active_view = nav_views[i];
+                }
+
+                // Topbar hairline separator.
                 dl->AddLine(ImVec2(origin.x + 1.0f, origin.y + topbar_h - 0.5f),
                             ImVec2(origin.x + size.x - 1.0f, origin.y + topbar_h - 0.5f), kBorder, 1.0f);
-                dl->AddRectFilled(ImVec2(nav_pill_x, origin.y + topbar_h - 2.0f * scale),
-                                  ImVec2(nav_pill_x + nav_pill_w, origin.y + topbar_h), kAccent, 1.0f * scale);
 
                 // Drag handles on both sides of the centered navigation. They only
                 // move the target position; the easing above follows it smoothly.
@@ -6226,10 +6242,10 @@ void module::core::graphics::ui::c_ui::draw()
                 if (!resizing && resize_hover == 0)
                 {
                     SetCursorScreenPos(origin);
-                    InvisibleButton("##topbar_drag_l", ImVec2(nav_x - origin.x - 6.0f * scale, topbar_h));
+                    InvisibleButton("##topbar_drag_l", ImVec2(nav_x - nav_bar_pad - origin.x - 6.0f * scale, topbar_h));
                     if (IsItemActive() && IsMouseDragging(ImGuiMouseButton_Left))
                         drag_window();
-                    const float drag_r_start = nav_x + nav_inner + 6.0f * scale;
+                    const float drag_r_start = nav_x + nav_inner + nav_bar_pad + 6.0f * scale;
                     if (origin.x + size.x - 8.0f * scale > drag_r_start + 8.0f * scale)
                     {
                         SetCursorScreenPos(ImVec2(drag_r_start, origin.y));
@@ -7573,8 +7589,8 @@ void module::core::graphics::ui::c_ui::draw()
                                                   "%d scripts", ry, false);
                                     ry += row_h;
                                     si_input_row("##si_decompiler_flags", "Decompiler flags",
-                                                 "Optional x-decompile-flags value used when decompiling",
-                                                 "optional flags", si_decompiler_flags, sizeof(si_decompiler_flags),
+                                                 "Optional Tovek flag list used when decompiling", "optional flags",
+                                                 si_decompiler_flags, sizeof(si_decompiler_flags),
                                                  si_cfg.decompilerFlags, ry, false);
                                     ry += row_h;
                                     if (toggle_row("##si_save_players", "Save Players service",

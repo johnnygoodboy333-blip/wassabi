@@ -40,6 +40,9 @@ struct c_graphics
     // (the game wndproc hook does not see keys then). Returns foreground to the
     // game when closing.
     static void toggle_ui_from_webview();
+    // Deterministically show or hide the internal main panel (bridge/external
+    // UI toggle). Showing brings the game window forward so the panel is usable.
+    static void set_ui_visible(bool visible);
 
     using present_t = HRESULT(WINAPI*)(IDXGISwapChain*, UINT, UINT);
     using resize_buffer_t = HRESULT(WINAPI*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);

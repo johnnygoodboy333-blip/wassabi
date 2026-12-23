@@ -3,6 +3,7 @@
 #include "client/env/env.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
+#include "client/env/libs/misc/decompiler_options.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/script/script.hpp"
 #include "client/env/yielding/yielding.hpp"
@@ -19,7 +20,6 @@
 
 #include <Windows.h>
 
-#include <cpr/cpr.h>
 #include <lgc.h>
 #include <lmem.h>
 #include <lstate.h>
@@ -50,431 +50,6 @@
 
 namespace Miscellaneous
 {
-
-// Tovek local decompiler client
-// Tovek local decompiler client
-namespace Tovek
-{
-static std::mutex LaunchMutex;
-// Lifetime guard ---------------------------------------------------------
-// The server must never outlive the Roblox session that started it:
-//  * Every server we spawn (or adopt) lives inside a Job Object with
-//    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. JobHandle is deliberately kept
-//    open for the whole session and never inherited by children; when
-//    Roblox exits - clean exit, crash, or Task Manager kill - the OS
-//    closes the handle and Windows terminates every process in the job.
-//    No cleanup code has to run inside the dying client.
-//  * ServerProcess is kept so liveness can be polled. This replaces the
-//    old sticky "Launched" flag: a dead server is respawned instead of
-//    every request waiting out the deadline against a corpse.
-//  * GuardExistingServers() runs once, before the first request (and
-//    before the early probe spawn), sweeping servers left over from a
-//    previous session: orphans whose parent Roblox is gone are killed so
-//    port 3000 is free, live ones are adopted into our job so they die
-//    with this session too.
-static HANDLE JobHandle = nullptr;
-static HANDLE ServerProcess = nullptr;
-static DWORD ServerPid = 0;
-static bool ExistingGuarded = false;
-
-static std::wstring ModuleDirectory()
-{
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&ModuleDirectory), &module))
-        return {};
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH)
-        return {};
-    std::wstring full(path, length);
-    const size_t slash = full.find_last_of(L"\\/");
-    if (slash == std::wstring::npos)
-        return {};
-    return full.substr(0, slash);
-}
-
-std::wstring DecompilerPath()
-{
-    // Only successful lookups are cached: an empty result used to be cached
-    // forever, so installing decompiler.exe after the module had already
-    // probed once left the decompiler permanently "not found" until the next
-    // inject.
-    static std::wstring cached;
-    static std::mutex cacheMutex;
-
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    if (!cached.empty())
-        return cached;
-
-    auto exists = [](const std::wstring& candidate)
-    { return GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES; };
-
-    std::vector<std::wstring> directories;
-    directories.reserve(5);
-
-    const std::wstring moduleDirectory = ModuleDirectory();
-    if (!moduleDirectory.empty())
-        directories.push_back(moduleDirectory);
-
-    wchar_t executable[MAX_PATH] = {};
-    const DWORD executableLength = GetModuleFileNameW(nullptr, executable, MAX_PATH);
-    if (executableLength > 0 && executableLength < MAX_PATH)
-    {
-        const std::wstring full(executable, executableLength);
-        const size_t slash = full.find_last_of(L"\\/");
-        if (slash != std::wstring::npos)
-            directories.push_back(full.substr(0, slash));
-    }
-
-    wchar_t appData[MAX_PATH] = {};
-    const DWORD appDataLength = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
-    if (appDataLength > 0 && appDataLength < MAX_PATH)
-    {
-        const std::wstring base(appData, appDataLength);
-        directories.push_back(base + L"\\Orion");
-        directories.push_back(base + L"\\Orion\\workspace");
-    }
-
-    wchar_t localAppData[MAX_PATH] = {};
-    const DWORD localAppDataLength = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
-    if (localAppDataLength > 0 && localAppDataLength < MAX_PATH)
-        directories.push_back(std::wstring(localAppData, localAppDataLength) + L"\\Orion");
-
-    for (const std::wstring& directory : directories)
-    {
-        const std::wstring candidate = directory + L"\\" + kExeName;
-        if (exists(candidate))
-        {
-            cached = candidate;
-            return cached;
-        }
-    }
-
-    return {};
-}
-
-// Create (once) the kill-on-close job. The handle is intentionally never
-// closed by us: process teardown closes it, and that close is exactly
-// what kills the server. Windows 8+ supports nested jobs, so this works
-// even when the Roblox client already runs inside another job.
-// Call with LaunchMutex held.
-static HANDLE EnsureJob()
-{
-    if (JobHandle)
-        return JobHandle;
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    if (!job)
-        return nullptr;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-    {
-        CloseHandle(job);
-        return nullptr;
-    }
-    JobHandle = job;
-    return JobHandle;
-}
-
-// Liveness check, call with LaunchMutex held. Drops the handle of an
-// exited server so the next LaunchServer() spawns a fresh one.
-static bool ServerAlive()
-{
-    if (!ServerProcess)
-        return false;
-    if (WaitForSingleObject(ServerProcess, 0) == WAIT_TIMEOUT)
-        return true;
-    CloseHandle(ServerProcess);
-    ServerProcess = nullptr;
-    ServerPid = 0;
-    return false;
-}
-
-// True only if parentPid still names the process that originally spawned
-// the child. Creation times are compared so a recycled PID (a new process
-// created *after* the child) is not mistaken for the original parent.
-static bool ParentStillAlive(DWORD parentPid, const FILETIME& childCreation)
-{
-    if (!parentPid)
-        return false;
-    HANDLE parent = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parentPid);
-    if (!parent)
-        return GetLastError() == ERROR_ACCESS_DENIED; // exists, but locked down
-    bool alive = false;
-    DWORD exitCode = 0;
-    FILETIME creation{}, exit{}, kernel{}, user{};
-    if (GetExitCodeProcess(parent, &exitCode) && exitCode == STILL_ACTIVE &&
-        GetProcessTimes(parent, &creation, &exit, &kernel, &user))
-    {
-        alive = CompareFileTime(&creation, &childCreation) <= 0;
-    }
-    CloseHandle(parent);
-    return alive;
-}
-
-// One-time sweep of decompiler.exe instances left over from earlier
-// sessions, run before the first request goes out (and before the probe
-// thread's early spawn). Without this, an orphan from a crashed/killed
-// Roblox keeps port 3000 busy forever and the fresh session would talk
-// to a server nobody owns.
-static void GuardExistingServers()
-{
-    const std::lock_guard<std::mutex> lock(LaunchMutex);
-    if (ExistingGuarded)
-        return;
-    ExistingGuarded = true;
-    HANDLE job = EnsureJob(); // null only if jobs are unavailable; orphans still get killed
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE)
-        return;
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (Process32FirstW(snapshot, &entry))
-    {
-        do
-        {
-            if (_wcsicmp(entry.szExeFile, kExeName) != 0)
-                continue;
-            if (entry.th32ProcessID == ServerPid)
-                continue; // our own managed server, already inside the job
-            // AssignProcessToJobObject requires PROCESS_SET_QUOTA and
-            // PROCESS_TERMINATE; QUERY_LIMITED_INFORMATION is for times.
-            HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                                         FALSE, entry.th32ProcessID);
-            if (!process)
-                continue;
-            FILETIME creation{}, exit{}, kernel{}, user{};
-            const bool haveTimes = GetProcessTimes(process, &creation, &exit, &kernel, &user) != 0;
-            if (haveTimes && !ParentStillAlive(entry.th32ParentProcessID, creation))
-            {
-                // Orphan of a dead Roblox session: nothing will ever reap
-                // it. Kill it so LaunchServer() can spawn a fresh server
-                // that is bound to this session's job from birth.
-                TerminateProcess(process, 0);
-            }
-            else if (job)
-            {
-                // Parent still alive (or unverifiable): adopt the server
-                // into our kill-on-close job instead of killing it, so it
-                // cannot outlive this session either. Nested jobs (Win8+)
-                // allow this even if it already sits in another job.
-                AssignProcessToJobObject(job, process);
-            }
-            CloseHandle(process);
-        } while (Process32NextW(snapshot, &entry));
-    }
-    CloseHandle(snapshot);
-}
-
-bool LaunchServer(std::wstring& error)
-{
-    const std::lock_guard<std::mutex> lock(LaunchMutex);
-    const std::wstring path = DecompilerPath();
-    if (path.empty())
-    {
-        error = L"decompiler.exe not found next to Module.dll";
-        return false;
-    }
-    // Replaces the old sticky "Launched" flag: if the server we spawned
-    // has exited, fall through and spawn a replacement.
-    if (ServerAlive())
-        return true;
-    HANDLE job = EnsureJob();
-    if (!job)
-    {
-        error = L"could not create kill-on-close job object (" + std::to_wstring(GetLastError()) + L")";
-        return false;
-    }
-    std::wstring command = L"\"" + path + L"\"";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION process{};
-    // CREATE_SUSPENDED: the server must be inside the job before its first
-    // instruction runs, so there is no window in which it could escape the
-    // kill-on-close guarantee (or spawn children outside the job).
-    const BOOL ok = CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
-                                   CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, nullptr, nullptr,
-                                   &startup, &process);
-    if (!ok)
-    {
-        error = L"CreateProcessW failed (" + std::to_wstring(GetLastError()) + L")";
-        return false;
-    }
-    if (!AssignProcessToJobObject(job, process.hProcess))
-    {
-        const DWORD assignError = GetLastError();
-        TerminateProcess(process.hProcess, 0); // never let an unbound server run
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        error = L"AssignProcessToJobObject failed (" + std::to_wstring(assignError) + L")";
-        return false;
-    }
-    ResumeThread(process.hThread);
-    CloseHandle(process.hThread);
-    // Keep the process handle for liveness polling; it is closed either by
-    // ServerAlive() when the server exits, or by the OS at session end.
-    // The job handle stays open: its close at session end kills the server.
-    ServerProcess = process.hProcess;
-    ServerPid = process.dwProcessId;
-    return true;
-}
-
-static int RetryAfterSeconds(const cpr::Header& header, int fallback)
-{
-    const auto it = header.find("Retry-After");
-    if (it == header.end())
-        return fallback;
-    char* end = nullptr;
-    const long value = std::strtol(it->second.c_str(), &end, 10);
-    if (end == it->second.c_str() || value <= 0)
-        return fallback;
-    return static_cast<int>(value > 30 ? 30 : value);
-}
-
-// One round-trip: spawn/wait for the server if it is down, honour 503
-// backpressure, then report the server's answer.
-// status: HTTP status, 0 = never reached, -1 = decompiler.exe unusable.
-static std::string Send(const std::string& payload, const std::string& scriptName, unsigned encodeKey, int& status,
-                        const std::unordered_map<std::string, std::string>& extraHeaders)
-{
-    status = 0;
-    cpr::Header header{
-        {"Content-Type", "application/octet-stream"},
-        {"X-Encode-Key", std::to_string(encodeKey)},
-    };
-    if (!scriptName.empty())
-        header["X-Script-Name"] = scriptName;
-    for (const auto& [name, value] : extraHeaders)
-        header[name] = value;
-    const std::wstring path = DecompilerPath();
-    if (path.empty())
-    {
-        status = -1;
-        return "decompiler.exe not found next to Module.dll";
-    }
-    // Lifetime guard: once per process, before the first request goes out.
-    GuardExistingServers();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kDeadlineSeconds);
-    while (true)
-    {
-        cpr::Response response =
-            cpr::Post(cpr::Url{kRawUrl}, header, cpr::Body{payload}, cpr::Timeout{kRequestTimeoutMs});
-        // 0 = libcurl never got a response: the server isn't up (or died);
-        // LaunchServer() re-checks liveness and respawns inside the job.
-        if (response.status_code == 0)
-        {
-            std::wstring error;
-            if (!LaunchServer(error))
-            {
-                status = -1;
-                return "-- decompiler.exe failed to start";
-            }
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                status = 0;
-                return "-- local decompiler (127.0.0.1:3000) did not answer in time";
-            }
-            Sleep(30);
-            continue;
-        }
-        if (response.status_code == 503)
-        {
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                status = 503;
-                return response.text;
-            }
-            Sleep(static_cast<DWORD>(RetryAfterSeconds(response.header, 1)) * 1000);
-            continue;
-        }
-        status = response.status_code;
-        return response.text;
-    }
-}
-
-std::string Request(const std::string& bytecode, const std::string& scriptName, int& status,
-                    const std::unordered_map<std::string, std::string>& extraHeaders)
-{
-    status = 0;
-    if (bytecode.empty())
-    {
-        status = -1;
-        return "empty bytecode";
-    }
-    std::string result;
-    int finalStatus = 0;
-    bool done = false;
-    // First "this isn't parseable Luau bytecode" answer. Kept so a
-    // completely hopeless upload still reports why it was rejected.
-    std::string shapeError;
-    int shapeErrorStatus = 0;
-    auto tryVariant = [&](const std::string& payload, unsigned encodeKey)
-    {
-        if (done)
-            return;
-        int attemptStatus = 0;
-        std::string body = Send(payload, scriptName, encodeKey, attemptStatus, extraHeaders);
-        if (attemptStatus == 200)
-        {
-            done = true;
-            finalStatus = 200;
-            result = std::move(body);
-            return;
-        }
-        // Wrong header/key shape: the bytes themselves are still worth
-        // re-sending as other plausible readings of the same script.
-        if (attemptStatus == 400 && body.find("deserialize") != std::string::npos)
-        {
-            if (shapeError.empty())
-            {
-                shapeError = std::move(body);
-                shapeErrorStatus = attemptStatus;
-            }
-            return;
-        }
-        // Anything else (transport failure, 500, unsupported version
-        done = true;
-        finalStatus = attemptStatus;
-        result = std::move(body);
-    };
-    // 1. as stored by Roblox (opcode-encoded, key 203), then plain.
-    tryVariant(bytecode, kEncodeKey);
-    tryVariant(bytecode, 1);
-    // 2. Byte 0 of a fetched script gets rewritten to the executor's
-    // compiler version before it ever reaches us, which desyncs a
-    // v10-v14 chunk. Restoring it is a one-byte fix, so sweep every
-    // version the server understands until one parses.
-    if (!done && !shapeError.empty())
-    {
-        const unsigned char original = static_cast<unsigned char>(bytecode[0]);
-        for (const unsigned encodeKey : {kEncodeKey, 1u})
-        {
-            for (unsigned char version = kMinVersion; version <= kMaxVersion; ++version)
-            {
-                if (version == original)
-                    continue;
-                std::string fixed = bytecode;
-                fixed[0] = static_cast<char>(version);
-                tryVariant(fixed, encodeKey);
-                if (done)
-                    break;
-            }
-            if (done)
-                break;
-        }
-    }
-    if (!done)
-    {
-        finalStatus = shapeErrorStatus;
-        result = shapeError;
-    }
-    status = finalStatus;
-    return result;
-}
-} // namespace Tovek
 
 // Existing functions
 int SetIdentity(lua_State* L)
@@ -1301,6 +876,7 @@ int decompile(lua_State* L)
     std::string bytecode;
     std::string scriptName;
     std::string readError;
+    DecompilerFormatOptions options;
     if (lua_isuserdata(L, 1))
     {
         if (!BytecodeFromInstance(L, 1, bytecode, readError))
@@ -1311,7 +887,11 @@ int decompile(lua_State* L)
         if (lua_type(L, 2) == LUA_TSTRING)
             scriptName = lua_tostring(L, 2);
         else
+        {
+            if (lua_istable(L, 2))
+                ReadDecompilerOptionsLua(L, 2, options);
             GetInstancePath(L, 1, scriptName);
+        }
     }
     else
     {
@@ -1320,20 +900,28 @@ int decompile(lua_State* L)
         bytecode.assign(data, length);
         if (lua_type(L, 2) == LUA_TSTRING)
             scriptName = lua_tostring(L, 2);
+        else if (lua_istable(L, 2))
+            ReadDecompilerOptionsLua(L, 2, options);
     }
+    std::unordered_map<std::string, std::string> headers;
+    if (!options.flags.empty())
+        headers["x-decompile-flags"] = options.flags;
+    if (options.dontReuseVar)
+        headers["x-dont-reuse-var"] = "true";
     if (lua_isyieldable(L))
     {
         return Yielding::YieldExecution(
             L,
-            [bytecode = std::move(bytecode), scriptName = std::move(scriptName),
+            [bytecode = std::move(bytecode), scriptName = std::move(scriptName), options, headers = std::move(headers),
              start]() -> std::function<int(lua_State*)>
             {
                 int status = 0;
-                std::string source = Tovek::Request(bytecode, scriptName, status);
+                std::string source = Tovek::Request(bytecode, scriptName, status, headers);
                 double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                 std::string output;
                 if (status == 200)
                 {
+                    source = ApplyDecompilerFormatting(source, options);
                     char header[96];
                     std::snprintf(header, sizeof(header), "-- Decompiled by Orion in %.1fs\n\n", elapsed);
                     output = std::string(header) + source;
@@ -1342,7 +930,7 @@ int decompile(lua_State* L)
                 {
                     output = "-- decompile failed";
                     if (status > 0)
-                        output += " (HTTP " + std::to_string(status) + ")";
+                        output += " (status " + std::to_string(status) + ")";
                     output += ": " + source;
                 }
                 return [out = std::move(output)](lua_State* rL) -> int
@@ -1354,10 +942,11 @@ int decompile(lua_State* L)
     }
 
     int status = 0;
-    std::string source = Tovek::Request(bytecode, scriptName, status);
+    std::string source = Tovek::Request(bytecode, scriptName, status, headers);
     double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (status == 200)
     {
+        source = ApplyDecompilerFormatting(source, options);
         char header[96];
         std::snprintf(header, sizeof(header), "-- Decompiled by Orion in %.1fs\n\n", elapsed);
         std::string result = std::string(header) + source;
@@ -1366,11 +955,12 @@ int decompile(lua_State* L)
     }
     std::string message = "-- decompile failed";
     if (status > 0)
-        message += " (HTTP " + std::to_string(status) + ")";
+        message += " (status " + std::to_string(status) + ")";
     message += ": " + source;
     lua_pushlstring(L, message.c_str(), message.size());
     return 1;
 }
+
 static std::string escape_string(const char* s)
 {
     if (!s)
@@ -1428,6 +1018,7 @@ struct SaveOptions
     std::string outputFormat = "rbxl";
     bool resume = false;
     std::unordered_map<std::string, std::string> decompilerHeaders;
+    DecompilerFormatOptions decompileFormatting;
     std::unordered_set<uintptr_t> playerCharacters;
     std::unordered_set<std::string> ignoreList;
     std::unordered_set<std::string> ignoreClasses;
@@ -1470,6 +1061,7 @@ static void apply_saveinstance_defaults(const SaveInstanceSettings::Config& cfg)
     g_save.ignoreClasses = SaveInstanceSettings::SplitListSet(cfg.ignoreClasses);
     g_save.extraSkipProps = SaveInstanceSettings::SplitListSet(cfg.skipProperties);
     g_save.decompilerHeaders.clear();
+    g_save.decompileFormatting = DecompilerFormatOptions{};
     if (!cfg.decompilerFlags.empty())
         g_save.decompilerHeaders["x-decompile-flags"] = cfg.decompilerFlags;
 }
@@ -1734,37 +1326,17 @@ static void read_save_options(lua_State* L, int optIdx, std::string& savePath)
     g_save.decompiled = 0;
     if (g_save.decompileScripts)
     {
-        // The local decompiler reads x-decompile-flags and x-dont-reuse-var;
-        // recognised option keys are forwarded as those headers, anything
-        // else is named in the log instead of being dropped silently.
+        g_save.decompileFormatting = DecompilerFormatOptions{};
         lua_getfield(L, optIdx, "DecompilerOptions");
         if (lua_istable(L, -1))
         {
-            std::string unknown;
-            lua_pushnil(L);
-            while (lua_next(L, -2) != 0)
-            {
-                if (lua_type(L, -2) == LUA_TSTRING)
-                {
-                    const std::string key = lua_tostring(L, -2);
-                    if (lua_type(L, -1) == LUA_TSTRING || lua_type(L, -1) == LUA_TNUMBER)
-                    {
-                        const std::string value = lua_tostring(L, -1);
-                        if (key == "Flags" || key == "DecompileFlags" || key == "decompile_flags")
-                            g_save.decompilerHeaders["x-decompile-flags"] = value;
-                        else if (key == "DontReuseVar" || key == "dontReuseVar" || key == "dont_reuse_var" ||
-                                 key == "NoReuseVar")
-                            g_save.decompilerHeaders["x-dont-reuse-var"] = value;
-                        else
-                            unknown += (unknown.empty() ? "" : ",") + key;
-                    }
-                    else
-                        unknown += (unknown.empty() ? "" : ",") + key;
-                }
-                lua_pop(L, 1);
-            }
-            if (!unknown.empty())
-                LOGF("Misc", "saveplace: DecompilerOptions keys not forwarded: %s", unknown.c_str());
+            DecompilerFormatOptions opts;
+            ReadDecompilerOptionsLua(L, lua_gettop(L), opts);
+            if (!opts.flags.empty())
+                g_save.decompilerHeaders["x-decompile-flags"] = opts.flags;
+            if (opts.dontReuseVar)
+                g_save.decompilerHeaders["x-dont-reuse-var"] = "true";
+            g_save.decompileFormatting = opts;
         }
         lua_pop(L, 1);
     }
@@ -2514,7 +2086,7 @@ int saveinstanceoptions_new(lua_State* L)
     lua_setfield(L, -2, ("IgnoreList"));
     pushList(cfg.ignoreClasses);
     lua_setfield(L, -2, ("IgnoreClasses"));
-    lua_newtable(L);
+    PushDecompilerOptionsDefaults(L);
     lua_setfield(L, -2, ("DecompilerOptions"));
     return 1;
 }
@@ -3188,7 +2760,12 @@ static const ApiMetaEntry kApiMeta[] = {
     {"setreadonly", "setreadonly(t: table, readonly: boolean): nil", "Toggles table read-only state."},
     {"isreadonly", "isreadonly(t: table): boolean", "Checks table read-only state."},
     {"getnamecallmethod", "getnamecallmethod(): string", "Returns the active __namecall method name."},
-    {"decompile", "decompile(script: Instance|function): string", "Decompiles a script or closure to Luau source."},
+    {"decompile", "decompile(target: Instance|string, options?: DecompilerOptions): string",
+     "Decompiles a client script or bytecode string into Luau source."},
+    {"DecompilerOptions.new", "DecompilerOptions.new(): DecompilerOptions",
+     "Creates decompiler options with defaults."},
+    {"DecompilerFormatter.new", "DecompilerFormatter.new(): DecompilerFormatter",
+     "Creates output formatter settings for decompile."},
     {"getscriptbytecode", "getscriptbytecode(script: Instance): string", "Returns compiled bytecode for a script."},
     {"getfunctionbytecode", "getfunctionbytecode(fn: function): string", "Returns compiled bytecode for a function."},
     {"getfunctionhash", "getfunctionhash(fn: function): string", "Returns a hash of a function's bytecode."},
@@ -3357,6 +2934,14 @@ void register_lib(lua_State* L)
     lua_pushcfunction(L, saveinstanceoptions_new, ("SaveInstanceOptions.new"));
     lua_setfield(L, -2, ("new"));
     lua_setglobal(L, ("SaveInstanceOptions"));
+    lua_newtable(L);
+    lua_pushcfunction(L, decompileroptions_new, ("DecompilerOptions.new"));
+    lua_setfield(L, -2, ("new"));
+    lua_setglobal(L, ("DecompilerOptions"));
+    lua_newtable(L);
+    lua_pushcfunction(L, decompilerformatter_new, ("DecompilerFormatter.new"));
+    lua_setfield(L, -2, ("new"));
+    lua_setglobal(L, ("DecompilerFormatter"));
     Environment->make_global(L, ("identifyexecutor"), identifyexecutor, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorname"), getexecutorname, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorversion"), getexecutorversion, Miscellaneous::funcnameinc++);
@@ -3450,23 +3035,6 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("getobjectreferences"), getobjectreferences, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getfunctionreferences"), getfunctionreferences, Miscellaneous::funcnameinc++);
     RegisterMessageBoxGlobal(L);
-
-    std::thread(
-        []()
-        {
-            if (Tovek::DecompilerPath().empty())
-                return;
-            // Sweep/adopt leftover servers before the early spawn so a stale
-            // orphan can't keep port 3000 occupied.
-            Tovek::GuardExistingServers();
-            cpr::Response probe = cpr::Get(cpr::Url{ModuleInfo::DecompilerProbeUrl}, cpr::Timeout{150});
-            if (probe.status_code == 0)
-            {
-                std::wstring err;
-                Tovek::LaunchServer(err);
-            }
-        })
-        .detach();
 }
 
 void ResetLibraryState()

@@ -112,6 +112,9 @@
     <Filter Include="src\core\communication">
       <UniqueIdentifier>{8595eb7e-d17b-53c1-a855-b9b1bcac3233}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\core\decompiler">
+      <UniqueIdentifier>{b4e0f0d1-7c3a-4f6e-9b5a-1d2e3f4a5b6c}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\core\diagnostics">
       <UniqueIdentifier>{d226d7e5-0a53-57ee-826e-990a28dffb4e}</UniqueIdentifier>
     </Filter>
@@ -242,6 +245,9 @@
     </ClCompile>
     <ClCompile Include="src\core\communication\communication.cpp">
       <Filter>src\core\communication</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\decompiler	ovek.cpp">
+      <Filter>src\core\decompiler</Filter>
     </ClCompile>
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp">
       <Filter>src\core\diagnostics</Filter>
@@ -374,6 +380,9 @@
     <ClInclude Include="src\client\env\libs\misc\misc.hpp">
       <Filter>src\client\env\libs\misc</Filter>
     </ClInclude>
+    <ClInclude Include="src\client\env\libs\misc\decompiler_options.hpp">
+      <Filter>src\client\env\libs\misc</Filter>
+    </ClInclude>
     <ClInclude Include="src\client\env\libs\oth\oth.hpp">
       <Filter>src\client\env\libs\oth</Filter>
     </ClInclude>
@@ -406,6 +415,9 @@
     </ClInclude>
     <ClInclude Include="src\core\communication\communication.hpp">
       <Filter>src\core\communication</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\decompiler	ovek.hpp">
+      <Filter>src\core\decompiler</Filter>
     </ClInclude>
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp">
       <Filter>src\core\diagnostics</Filter>

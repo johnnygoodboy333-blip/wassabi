@@ -1248,7 +1248,7 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
                 if (status == 200)
                 {
                     has_script_source = true;
-                    script_source = std::move(source);
+                    script_source = ApplyDecompilerFormatting(source, g_save.decompileFormatting);
                 }
             }
         }
@@ -1775,7 +1775,7 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
             if (status == 200)
             {
                 has_script_source = true;
-                script_source = std::move(source);
+                script_source = ApplyDecompilerFormatting(source, opt.decompileFormatting);
             }
         }
     }

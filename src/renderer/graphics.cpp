@@ -893,7 +893,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (FeatureGates::FpsOverlayEnabled())
         draw_fps_overlay(dpi_scale > 0.0f ? dpi_scale : 1.0f);
 
-    if (!FeatureGates::InternalUI() || ui::IsExternalUIMode())
+    if (!FeatureGates::InternalUI())
         show_ui = false;
 
     // draw() runs every frame so the panel can fade out after show_ui flips
@@ -1481,7 +1481,7 @@ void release_held_game_inputs(HWND hwnd, WNDPROC org_proc)
 
 void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
 {
-    if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode())
+    if (!FeatureGates::InternalUI())
         return;
     module::core::graphics::c_graphics::show_ui = !module::core::graphics::c_graphics::show_ui;
     if (module::core::graphics::c_graphics::show_ui || module::core::graphics::ui::c_ui::has_persistent_overlay())
@@ -1591,6 +1591,28 @@ void module::core::graphics::c_graphics::toggle_ui_from_webview()
         SetForegroundWindow(game);
 }
 
+void module::core::graphics::c_graphics::set_ui_visible(bool visible)
+{
+    HWND game = graphics->window_handle;
+    WNDPROC org = graphics->org_window_proc;
+    if (visible)
+    {
+        if (!FeatureGates::InternalUI() || show_ui)
+            return;
+        show_ui = true;
+        if (game || module::core::graphics::ui::c_ui::has_persistent_overlay())
+            release_held_game_inputs(game, org);
+        if (game)
+            SetForegroundWindow(game);
+        return;
+    }
+    if (!show_ui)
+        return;
+    show_ui = false;
+    if (game && org)
+        CallWindowProc(org, game, WM_SETFOCUS, 0, 0);
+}
+
 LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     if (msg == WM_MOUSEACTIVATE && show_ui)
@@ -1622,7 +1644,7 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
         const UINT toggle_vk = get_toggle_key();
         const bool is_toggle = (wparam == toggle_vk) ||
                                (toggle_vk == VK_INSERT && (wparam == VK_END || wparam == VK_F2)) || (wparam == VK_END);
-        if (is_toggle && FeatureGates::InternalUI() && !module::core::graphics::ui::IsExternalUIMode())
+        if (is_toggle && FeatureGates::InternalUI())
         {
             toggle_ui_now(hwnd, graphics->org_window_proc);
             return true;

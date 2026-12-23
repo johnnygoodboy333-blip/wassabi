@@ -75,6 +75,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
+      <AdditionalDependencies>ntdll.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
       <ProgramDatabaseFile>$(IntDir)$(TargetName).pdb</ProgramDatabaseFile>
     </Link>
@@ -95,6 +96,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
+      <AdditionalDependencies>ntdll.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -141,6 +143,7 @@
     <ClCompile Include="src\core\trust\build_identity.cpp" />
     <ClCompile Include="src\core\trust\pe_marker.cpp" />
     <ClCompile Include="src\core\trust\signature.cpp" />
+    <ClCompile Include="src\core\decompiler\tovek.cpp" />
     <ClCompile Include="src\core\diagnostics\log.cpp" />
     <ClCompile Include="src\core\diagnostics\secure_file.cpp" />
     <ClCompile Include="src\core\roblox\version_guard.cpp" />
@@ -199,6 +202,7 @@
     <ClInclude Include="src\core\updater\updater.hpp" />
     <ClInclude Include="src\client\env\libs\metatable\metatable.hpp" />
     <ClInclude Include="src\client\env\libs\misc\misc.hpp" />
+    <ClInclude Include="src\client\env\libs\misc\decompiler_options.hpp" />
     <ClInclude Include="src\client\env\libs\luaui\luaui.hpp" />
     <ClInclude Include="src\client\env\libs\oth\oth.hpp" />
     <ClInclude Include="src\client\env\libs\raknet\raknet.hpp" />
@@ -215,6 +219,7 @@
     <ClInclude Include="src\core\communication\communication.hpp" />
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp" />
     <ClInclude Include="src\core\diagnostics\health.hpp" />
+    <ClInclude Include="src\core\decompiler\tovek.hpp" />
     <ClInclude Include="src\core\diagnostics\log.hpp" />
     <ClInclude Include="src\core\diagnostics\secure_file.hpp" />
     <ClInclude Include="src\core\roblox\version_guard.hpp" />
@@ -256,6 +261,7 @@
   <ItemGroup>
     <Library Include="third_party\cpr\lib\cpr.lib" />
     <Library Include="third_party\curl\lib\libcurl_release.lib" />
+    <Library Include="third_party\tovek\tovek_ffi.lib" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="monaco_bundle.rc" />
@@ -264,8 +270,7 @@
   <Target Name="GenerateBuildWatermark" BeforeTargets="ClCompile">
     <Exec Command="python &quot;$(ProjectDir)tools\gen_build_watermark.py&quot;" />
   </Target>
-  <Target Name="DeployLocalDecompiler" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
-    <Copy SourceFiles="$(ProjectDir)third_party\tovek\decompiler.exe" DestinationFiles="$(OutDir)decompiler.exe" SkipUnchangedFiles="true" />
+  <Target Name="DeployThirdPartyLicenses" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
     <Copy SourceFiles="$(ProjectDir)third_party\tovek\LICENSE.txt" DestinationFiles="$(OutDir)Tovek-LICENSE.txt" SkipUnchangedFiles="true" />
   </Target>
 </Project>
