@@ -7175,8 +7175,20 @@ void module::core::graphics::ui::c_ui::draw()
                     drag_window();
                 const float mark_sz = 30.0f * scale;
                 const float brand_cy = s_org.y + 34.0f * scale;
-                draw_solar_icon(sdl, ICON_ORION_MARK, ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy),
-                                mark_sz, kAccent);
+                if (c_ui::orion_mark_atlas)
+                {
+                    const float mh = mark_sz * 0.9f;
+                    const float mw = mh * static_cast<float>(orion_mark_width) / static_cast<float>(orion_mark_height);
+                    const float mx = s_org.x + 18.0f * scale + (mark_sz - mw) * 0.5f;
+                    sdl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
+                                  ImVec2(mx, brand_cy - mh * 0.5f), ImVec2(mx + mw, brand_cy + mh * 0.5f),
+                                  ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), kAccent);
+                }
+                else
+                {
+                    draw_solar_icon(sdl, ICON_ORION_MARK,
+                                    ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
+                }
                 {
                     ImFont* bf = blaze_brand_font();
                     const char* brand_text = ModuleInfo::BrandTitle;
@@ -9673,7 +9685,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 const ImVec2 logo_c(x + 40.0f * scale, top + 42.0f * scale);
                                 if (c_ui::orion_mark_atlas)
                                 {
-                                    const float mw = 40.0f * scale;
+                                    const float mw = 46.0f * scale;
                                     const float mh = mw * static_cast<float>(orion_mark_height) /
                                                      static_cast<float>(orion_mark_width);
                                     sdl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
