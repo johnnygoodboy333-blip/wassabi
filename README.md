@@ -15,7 +15,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </p>
 
-> **Module version:** `1.6.1`
+> **Module version:** `1.6.2`
 > **Target client:** `0.751.0.7511602` (`version-c1f9d027352b4852 supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
@@ -461,7 +461,7 @@ Override the toolset or version when needed:
 msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /m /v:minimal
 
 # Custom version (default comes from src/core/module_info.hpp)
-msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.1 /m /v:minimal
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.2 /m /v:minimal
 ```
 
 `ORION_VERSION` in `src/core/module_info.hpp` is the single source of truth for the module version. `Orion.vcxproj` and `.github/workflows/release.yml` read it from there.
@@ -646,21 +646,6 @@ module/
 - Script payload size, connection count, file path boundaries, feature gates and reflection property writes have explicit limits/guards.
 - `net` and `raknet` are disabled by default because packet hooks and raw sends can violate game/account rules.
 - This project is not affiliated with Roblox Corporation. Use it only in environments you own or are authorized to test.
-
----
-
-## Contributors
-
-| Contributor | Contributions |
-| --- | ---: |
-| [llevel](https://github.com/llevel) | 207 |
-| [atilla245](https://github.com/atilla245) | 39 |
-| [nildadevalt](https://github.com/nildadevalt) | 32 |
-| [Liveplayer19](https://github.com/Liveplayer19) | 12 |
-| [EmmMoreno](https://github.com/EmmMoreno) | 5 |
-| [Zemon101](https://github.com/Zemon101) | 4 |
-
-Additional compatibility references and research come from the executor community, including Volt, Potassium, Real and Madium documentation and test suites. Third-party libraries are vendored under `third_party/`.
 
 ---
 

@@ -25,6 +25,7 @@
 namespace Oth
 {
 int tc(lua_State* L);
+lua_State* GetOriginalThread(lua_State* L);
 bool TryGetFakeFrame(lua_State* L, int level, std::string& outName, int& outLine, int* outFuncRef = nullptr);
 } // namespace Oth
 
@@ -2030,6 +2031,51 @@ static int debug_info_wrapper(lua_State* L)
 {
     const int top = lua_gettop(L);
     Closure* frameIdentity = nullptr;
+
+    // An OTH hook callback runs on an isolated hook thread, but stack-level
+    // queries from that callback must observe the original calling thread.
+    // Level 1 there is the intercepted C closure (the hook frame), so the
+    // callback's level N maps to original-thread level N - 1. Native db_info
+    // already supports inspecting another thread and restores its stack top.
+    if (!lua_isthread(L, 1) && lua_isnumber(L, 1))
+    {
+        lua_State* OriginalThread = Oth::GetOriginalThread(L);
+        const int requested = static_cast<int>(lua_tointeger(L, 1));
+        if (OriginalThread && requested > 0)
+        {
+            std::string fakeFrameName;
+            int fakeFrameLine = 0;
+            int fakeFrameFuncRef = LUA_NOREF;
+            const bool useFakeFrame =
+                requested >= 2 && Oth::TryGetFakeFrame(L, requested, fakeFrameName, fakeFrameLine, &fakeFrameFuncRef);
+            if (!useFakeFrame)
+            {
+                lua_rawcheckstack(L, 2);
+                luaC_threadbarrier(L);
+                L->top->value.gc = reinterpret_cast<GCObject*>(OriginalThread);
+                L->top->tt = LUA_TTHREAD;
+                ++L->top;
+                lua_insert(L, 1); // [thread, level, options...]
+                lua_pushinteger(L, requested - 1);
+                lua_replace(L, 2);
+
+                int results = 0;
+                if (OrigDebugInfoFn)
+                {
+                    results = OrigDebugInfoFn(L);
+                }
+                else
+                {
+                    const int nargs = lua_gettop(L);
+                    lua_rawgetfield(L, LUA_REGISTRYINDEX, ("__orion_orig_dbg_info"));
+                    lua_insert(L, 1);
+                    lua_call(L, nargs, LUA_MULTRET);
+                    results = lua_gettop(L);
+                }
+                return results;
+            }
+        }
+    }
 
     // ProtoProxy: inactive protos answer debug.info directly.
     if (lua_type(L, 1) == LUA_TUSERDATA && Debug::debug_is_proto_proxy(L, 1))

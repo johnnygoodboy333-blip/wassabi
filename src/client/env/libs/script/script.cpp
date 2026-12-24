@@ -1743,21 +1743,21 @@ static LuaTable* SafeGetClosureEnv(const Closure* fn) noexcept
     }
 }
 
-int getcallingscript(lua_State* L)
+static int PushCallingScript(lua_State* L, lua_State* Source)
 {
     // A stale or reused CallInfo can carry a non-stack func slot;
     // ttisfunction(Frame->func) would dereference it. Bound the walk to
     // this thread's own ci array and stack allocation first.
-    if (!L || !L->base_ci || !L->end_ci || L->ci < L->base_ci || L->ci >= L->end_ci)
+    if (!Source || !Source->base_ci || !Source->end_ci || Source->ci < Source->base_ci || Source->ci >= Source->end_ci)
     {
         lua_pushnil(L);
         return 1;
     }
 
-    const StkId stackLo = L->stack;
-    const StkId stackHi = stackLo ? stackLo + L->stacksize : stackLo;
+    const StkId stackLo = Source->stack;
+    const StkId stackHi = stackLo ? stackLo + Source->stacksize : stackLo;
 
-    for (CallInfo* Frame = L->ci; Frame >= L->base_ci; --Frame)
+    for (CallInfo* Frame = Source->ci; Frame >= Source->base_ci; --Frame)
     {
         // The base frame carries no function; ttisfunction dereferences it.
         if (!Frame->func || Frame->func < stackLo || Frame->func >= stackHi || !ttisfunction(Frame->func))
@@ -1780,6 +1780,14 @@ int getcallingscript(lua_State* L)
 
     lua_pushnil(L);
     return 1;
+}
+
+int getcallingscript(lua_State* L)
+{
+    // OTH hook callbacks execute on an isolated lua_State; stack queries are
+    // documented to observe the original calling thread instead.
+    lua_State* Source = Oth::GetOriginalThread(L);
+    return PushCallingScript(L, Source ? Source : L);
 }
 
 // The client frees a thread's extra space once the script thread finishes, so a
@@ -1957,21 +1965,24 @@ int checkcaller(lua_State* L)
         lua_pushboolean(L, false);
         return 1;
     }
-    if (Shared::ExploitThread && L == Shared::ExploitThread)
+    lua_State* Caller = L;
+    if (lua_State* OriginalThread = Oth::GetOriginalThread(L))
+        Caller = OriginalThread;
+    if (Shared::ExploitThread && Caller == Shared::ExploitThread)
     {
         lua_pushboolean(L, true);
         return 1;
     }
-    if (L && L->userdata)
+    if (Caller && Caller->userdata)
     {
         // A live game script owns this thread. Its capability word can still
         // read as MaxCapabilities after an identity test, so ownership wins.
-        if (!L->userdata->Script.expired())
+        if (!Caller->userdata->Script.expired())
         {
             lua_pushboolean(L, false);
             return 1;
         }
-        if ((L->userdata->Capabilities & 0xFFFFFFFFFFFFFF00ULL) == 0xFFFFFFFFFFFFFF00ULL)
+        if ((Caller->userdata->Capabilities & 0xFFFFFFFFFFFFFF00ULL) == 0xFFFFFFFFFFFFFF00ULL)
         {
             lua_pushboolean(L, true);
             return 1;

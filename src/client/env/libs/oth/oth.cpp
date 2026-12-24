@@ -414,6 +414,25 @@ static std::unordered_map<Closure*, Closure*> g_orig;
 static std::unordered_map<Closure*, Closure*> g_fwd;
 static int H(lua_State* L);
 static int HC(lua_State* L, int st);
+
+lua_State* GetOriginalThread(lua_State* L)
+{
+    if (!L)
+        return nullptr;
+    auto it = g_hp.find(L);
+    if (it == g_hp.end() || !it->second)
+        return nullptr;
+    lua_State* Current = it->second;
+    for (int depth = 0; depth < 32; ++depth)
+    {
+        auto parent = g_hp.find(Current);
+        if (parent == g_hp.end() || !parent->second || parent->second == Current)
+            break;
+        Current = parent->second;
+    }
+    return Current;
+}
+
 static bool ihk(Closure* c)
 {
     return c && g_oc.count(c) > 0;
@@ -905,15 +924,15 @@ int api_iht(lua_State* L)
 
 int api_got(lua_State* L)
 {
-    auto i = g_hp.find(L);
-    if (i == g_hp.end())
+    lua_State* Original = GetOriginalThread(L);
+    if (!Original)
     {
         lua_pushnil(L);
         return 1;
     }
     lua_rawcheckstack(L, 1);
     luaC_threadbarrier(L);
-    L->top->value.gc = reinterpret_cast<GCObject*>(i->second);
+    L->top->value.gc = reinterpret_cast<GCObject*>(Original);
     L->top->tt = LUA_TTHREAD;
     ++L->top;
     return 1;
@@ -1183,8 +1202,10 @@ int tc(lua_State* L)
             lua_getref(L, scriptOptRef);
         else
         {
-            const auto script = *reinterpret_cast<std::shared_ptr<std::uintptr_t*>*>(&targetThread->userdata->Script);
-            Roblox::InstanceBridge::SharedInstance(L, script);
+            if (auto lockedScript = targetThread->userdata->Script.lock())
+                Roblox::InstanceBridge::SharedInstance(L, std::reinterpret_pointer_cast<std::uintptr_t*>(lockedScript));
+            else
+                lua_pushnil(L);
         }
         lua_setfield(L, scriptEnvIdx, ("script"));
         lua_pushvalue(L, scriptEnvIdx);
@@ -1221,11 +1242,10 @@ int tc(lua_State* L)
     if (targetThread)
     {
         const uint8_t oldStatus = targetThread->status;
-        // The target is a suspended game thread whose frame base is below its
-        // stack top; track absolute stack slots so stale registers of that
-        // frame are not returned as results.
-        const StkId oldTopPtr = targetThread->top;
-        const StkId oldBasePtr = targetThread->base;
+        // Save stack offsets (not raw StkId pointers) because lua_rawcheckstack
+        // and lua_pcall may reallocate targetThread->stack.
+        const ptrdiff_t oldTopOff = savestack(targetThread, targetThread->top);
+        const ptrdiff_t oldBaseOff = savestack(targetThread, targetThread->base);
 
         targetThread->status = 0;
         lua_rawcheckstack(targetThread, callArgs + 1);
@@ -1242,14 +1262,15 @@ int tc(lua_State* L)
             lua_remove(L, 1);
         const int status = lua_pcall(targetThread, callArgs, LUA_MULTRET, 0);
 
+        const StkId oldTopPtr = restorestack(targetThread, oldTopOff);
         const int produced = static_cast<int>(targetThread->top - oldTopPtr);
         if (produced > 0)
         {
             lua_rawcheckstack(L, produced);
             lua_xmove(targetThread, L, produced);
         }
-        targetThread->top = oldTopPtr;
-        targetThread->base = oldBasePtr;
+        targetThread->top = restorestack(targetThread, oldTopOff);
+        targetThread->base = restorestack(targetThread, oldBaseOff);
         targetThread->status = oldStatus;
         if (targetThread->userdata && !hasIdentityOpt)
             targetThread->userdata->Capabilities = savedTargetCapabilities;

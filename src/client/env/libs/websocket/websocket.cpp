@@ -119,10 +119,21 @@ address parse(const std::string& rawUrl)
         const std::string digits = authority.substr(colon + 1);
         authority.resize(colon);
 
-        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos)
+        if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos)
             return out;
 
-        out.port = static_cast<INTERNET_PORT>(std::stoul(digits));
+        unsigned long parsedPort = 0;
+        try
+        {
+            parsedPort = std::stoul(digits);
+        }
+        catch (...)
+        {
+            return out;
+        }
+        if (parsedPort == 0 || parsedPort > 65535)
+            return out;
+        out.port = static_cast<INTERNET_PORT>(parsedPort);
     }
 
     out.host = widen(authority);

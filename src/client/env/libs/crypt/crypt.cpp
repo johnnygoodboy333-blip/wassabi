@@ -521,8 +521,10 @@ inline bool lz4_read_len(const uint8_t* in, size_t inSize, size_t& ip, size_t& l
 
 inline bool lz4_decompress_block(const uint8_t* in, size_t inSize, std::string& out)
 {
+    constexpr size_t kMaxLz4Output = 256u * 1024u * 1024u;
     std::vector<uint8_t> dst;
-    dst.reserve(inSize * 3);
+    const size_t reserveCap = 16u * 1024u * 1024u;
+    dst.reserve(inSize <= reserveCap / 3 ? inSize * 3 : reserveCap);
 
     size_t ip = 0;
     while (ip < inSize)
@@ -537,7 +539,7 @@ inline bool lz4_decompress_block(const uint8_t* in, size_t inSize, std::string& 
                 return false;
         }
 
-        if (ip + litLen > inSize)
+        if (litLen > inSize - ip || litLen > kMaxLz4Output - dst.size())
             return false;
 
         dst.insert(dst.end(), in + ip, in + ip + litLen);
@@ -546,7 +548,7 @@ inline bool lz4_decompress_block(const uint8_t* in, size_t inSize, std::string& 
         if (ip >= inSize)
             break;
 
-        if (ip + 2 > inSize)
+        if (inSize - ip < 2)
             return false;
 
         uint16_t offset = uint16_t(in[ip]) | (uint16_t(in[ip + 1]) << 8);
@@ -560,6 +562,8 @@ inline bool lz4_decompress_block(const uint8_t* in, size_t inSize, std::string& 
             if (!lz4_read_len(in, inSize, ip, matchLen))
                 return false;
         }
+        if (matchLen > kMaxLz4Output - dst.size())
+            return false;
 
         size_t start = dst.size() - offset;
         for (size_t k = 0; k < matchLen; k++)

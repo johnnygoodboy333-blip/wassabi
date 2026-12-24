@@ -30,6 +30,15 @@ lua_CFunction original_newindex = nullptr;
 lua_CFunction original_namecall = nullptr;
 static const char g_NativeInstanceIndexKey = 0;
 
+static std::string AsciiLowerCopy(std::string_view value)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value)
+        out.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c));
+    return out;
+}
+
 static const std::vector<const char*> blocked_func_names = {
     //   "Load", dude, it isnt malicious
     "OpenScreenshotsFolder",
@@ -187,7 +196,13 @@ static const std::vector<const char*> blocked_func_names = {
     //   "PromptImportFiles", doesnt exist
     // "UninstallPlugin", x2
 };
-static const std::unordered_set<std::string_view> blocked_funcs(blocked_func_names.begin(), blocked_func_names.end());
+static const std::unordered_set<std::string> blocked_funcs = []
+{
+    std::unordered_set<std::string> out;
+    for (const char* name : blocked_func_names)
+        out.insert(AsciiLowerCopy(name));
+    return out;
+}();
 
 static const std::vector<const char*> blocked_service_names = {
     "BrowserService",      "ScriptContext",  "ScriptProfilerService", "MicroProfilerService", "TestService",
@@ -195,8 +210,13 @@ static const std::vector<const char*> blocked_service_names = {
     "AvatarEditorService", "CaptureService", "LinkingService",        "FileManagerService", // wheres PaymentsProtocol
     "TextChatService",     "WebViewService",
 };
-static const std::unordered_set<std::string_view> blocked_services(blocked_service_names.begin(),
-                                                                   blocked_service_names.end());
+static const std::unordered_set<std::string> blocked_services = []
+{
+    std::unordered_set<std::string> out;
+    for (const char* name : blocked_service_names)
+        out.insert(AsciiLowerCopy(name));
+    return out;
+}();
 
 namespace
 {
@@ -372,7 +392,7 @@ void LoadBlockListConfig()
                                 {
                                     if (item.is_string())
                                     {
-                                        const std::string name = item.get<std::string>();
+                                        const std::string name = AsciiLowerCopy(item.get<std::string>());
                                         if (!name.empty() && name.size() <= 128)
                                             target.insert(name);
                                         else
@@ -409,9 +429,9 @@ void LoadBlockListConfig()
         if (loaded_schema < kBlockListSchemaVersion)
         {
             for (const char* name : kDefaultDisabledFuncNames)
-                g_disabled_funcs.erase(name);
+                g_disabled_funcs.erase(AsciiLowerCopy(name));
             for (const char* name : kDefaultDisabledServiceNames)
-                g_disabled_services.insert(name);
+                g_disabled_services.insert(AsciiLowerCopy(name));
         }
         else if (loaded_schema == 2)
         {
@@ -428,7 +448,7 @@ void LoadBlockListConfig()
         if (loaded_schema < kBlockListSchemaVersion)
         {
             for (const char* name : kDefaultDisabledServiceNames)
-                g_disabled_services.erase(name);
+                g_disabled_services.erase(AsciiLowerCopy(name));
         }
 
         // Drop names that are not in the current blocklist (e.g. from an older
@@ -512,18 +532,20 @@ void LoadBlockListConfig()
 
 bool IsBlockedFunction(std::string_view name)
 {
-    if (blocked_funcs.find(name) == blocked_funcs.end())
+    const std::string key = AsciiLowerCopy(name);
+    if (blocked_funcs.find(key) == blocked_funcs.end())
         return false;
     std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
-    return g_disabled_funcs.find(name) == g_disabled_funcs.end();
+    return g_disabled_funcs.find(key) == g_disabled_funcs.end();
 }
 
 bool IsBlockedService(std::string_view name)
 {
-    if (blocked_services.find(name) == blocked_services.end())
+    const std::string key = AsciiLowerCopy(name);
+    if (blocked_services.find(key) == blocked_services.end())
         return false;
     std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
-    return g_disabled_services.find(name) == g_disabled_services.end();
+    return g_disabled_services.find(key) == g_disabled_services.end();
 }
 } // namespace
 
@@ -551,10 +573,10 @@ bool IsServiceBlocked(std::string_view name)
 
 void SetFunctionBlocked(std::string_view name, bool blocked)
 {
-    if (blocked_funcs.find(name) == blocked_funcs.end())
+    const std::string key = AsciiLowerCopy(name);
+    if (blocked_funcs.find(key) == blocked_funcs.end())
         return;
     std::unique_lock<std::shared_mutex> lock(g_blockListMutex);
-    const std::string key(name);
     const bool changed = blocked ? g_disabled_funcs.erase(key) > 0 : g_disabled_funcs.insert(key).second;
     if (changed)
         SaveBlockListConfigLocked();
@@ -562,10 +584,10 @@ void SetFunctionBlocked(std::string_view name, bool blocked)
 
 void SetServiceBlocked(std::string_view name, bool blocked)
 {
-    if (blocked_services.find(name) == blocked_services.end())
+    const std::string key = AsciiLowerCopy(name);
+    if (blocked_services.find(key) == blocked_services.end())
         return;
     std::unique_lock<std::shared_mutex> lock(g_blockListMutex);
-    const std::string key(name);
     const bool changed = blocked ? g_disabled_services.erase(key) > 0 : g_disabled_services.insert(key).second;
     if (changed)
         SaveBlockListConfigLocked();
@@ -1025,6 +1047,27 @@ static void EnsurePreloadAsyncHooked(Closure* cl)
     }
 }
 
+static int GuardedServiceLookup(lua_State* L)
+{
+    if (is_executor_state(L) && lua_isstring(L, 2))
+    {
+        size_t len = 0;
+        const char* str = lua_tolstring(L, 2, &len);
+        std::string scratch;
+        const std::string_view name = str ? sanitize_key_view(str, len, scratch) : std::string_view{};
+        if (IsBlockedService(name))
+        {
+            luaL_error(L, "attempt to access blocked service '%.*s'", static_cast<int>(name.size()), name.data());
+            return 0;
+        }
+    }
+    const int nargs = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, nargs, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
 int index_hook(lua_State* L)
 {
     sync_executor_tls_capabilities(L);
@@ -1098,6 +1141,16 @@ int index_hook(lua_State* L)
     }
 
     const char* keyCStr = scratch.empty() ? key.data() : scratch.c_str();
+    if (key == "GetService" || key == "FindService")
+    {
+        const int n = original_index(L);
+        if (n == 1 && lua_isfunction(L, -1))
+        {
+            lua_pushcclosure(L, GuardedServiceLookup, "GetService", 1);
+            return 1;
+        }
+        return n;
+    }
     if (Reflection::try_push_overridden_property(L, 1, keyCStr))
         return 1;
     Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);

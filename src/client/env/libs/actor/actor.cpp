@@ -438,33 +438,55 @@ int run_on_actor(lua_State* L)
     // Inject isparallel Lua wrapper (overrides C-level with coroutine-aware version)
     // The loaded code must run in Roblox's VM, which decodes client opcodes.
 
-    // Deep copy helper
-    std::function<void(lua_State*, lua_State*, int)> deepCopy = [&](lua_State* src, lua_State* dst, int idx)
+    // Deep copy helper (cycle-safe, depth-bounded, never crosses global_States with lua_xmove)
+    std::unordered_set<const void*> visitedTables;
+    std::function<void(lua_State*, lua_State*, int, int)> deepCopy =
+        [&](lua_State* src, lua_State* dst, int idx, int depth)
     {
+        if (depth > 32 || !lua_checkstack(dst, 4))
+        {
+            lua_pushnil(dst);
+            return;
+        }
         int absIdx = lua_absindex(src, idx);
         switch (lua_type(src, absIdx))
         {
         case LUA_TTABLE:
         {
+            const void* tblPtr = lua_topointer(src, absIdx);
+            if (!visitedTables.insert(tblPtr).second)
+            {
+                lua_pushnil(dst);
+                return;
+            }
             lua_newtable(dst);
             lua_pushnil(src);
             while (lua_next(src, absIdx))
             {
-                deepCopy(src, dst, -2);
-                deepCopy(src, dst, -1);
-                lua_settable(dst, -3);
+                deepCopy(src, dst, -2, depth + 1);
+                deepCopy(src, dst, -1, depth + 1);
+                if (lua_isnil(dst, -2))
+                    lua_pop(dst, 2);
+                else
+                    lua_settable(dst, -3);
                 lua_pop(src, 1);
             }
+            visitedTables.erase(tblPtr);
             break;
         }
         case LUA_TUSERDATA:
         {
-            if (strcmp(luaL_typename(src, absIdx), "Instance") == 0)
+            const char* tn = luaL_typename(src, absIdx);
+            if (tn && strcmp(tn, "Instance") == 0 && lua_objlen(src, absIdx) >= sizeof(uintptr_t))
                 Roblox::Void2(dst, lua_touserdata(src, absIdx));
-            else
+            else if (src->global == dst->global)
             {
                 lua_pushvalue(src, absIdx);
                 lua_xmove(src, dst, 1);
+            }
+            else
+            {
+                lua_pushnil(dst);
             }
             break;
         }
@@ -472,7 +494,7 @@ int run_on_actor(lua_State* L)
         {
             size_t len = 0;
             const char* str = lua_tolstring(src, absIdx, &len);
-            lua_pushlstring(dst, str, len);
+            lua_pushlstring(dst, str ? str : "", len);
             break;
         }
         case LUA_TNUMBER:
@@ -494,8 +516,15 @@ int run_on_actor(lua_State* L)
             lua_pushnil(dst);
             break;
         default:
-            lua_pushvalue(src, absIdx);
-            lua_xmove(src, dst, 1);
+            if (src->global == dst->global)
+            {
+                lua_pushvalue(src, absIdx);
+                lua_xmove(src, dst, 1);
+            }
+            else
+            {
+                lua_pushnil(dst);
+            }
             break;
         }
     };
@@ -511,7 +540,7 @@ int run_on_actor(lua_State* L)
             if (Cl && Cl->l.p)
                 task_scheduler::SetProtoCapabilities(Cl->l.p, &MaxCapabilities);
         for (int i{1}; i <= Args; i++)
-            deepCopy(L, NL, i);
+            deepCopy(L, NL, i, 0);
         lua_getglobal(NL, "task");
         lua_getfield(NL, -1, "defer");
         lua_remove(NL, -2);

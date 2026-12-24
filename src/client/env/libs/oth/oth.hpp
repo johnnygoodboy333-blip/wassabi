@@ -29,5 +29,6 @@ extern std::atomic<bool> g_inTrampoline;
 extern std::atomic<int> g_trampolineGameThread;
 bool IsHookedClosure(Closure* c);
 lua_CFunction GetOriginalCF(Closure* c);
+lua_State* GetOriginalThread(lua_State* L);
 bool TryGetFakeFrame(lua_State* L, int level, std::string& outName, int& outLine, int* outFuncRef = nullptr);
 } // namespace Oth
