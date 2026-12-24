@@ -1066,7 +1066,10 @@ std::string g_localplayer_display = "Player";
 uint64_t g_localplayer_userid = 0;
 std::atomic<bool> g_localplayer_fetch_busy{false};
 std::atomic<uint64_t> g_localplayer_avatar_userid{0};
-std::atomic<uint64_t> g_avatar_attempted_uid{0};
+std::atomic<bool> g_avatar_fetch_busy{false};
+std::atomic<uint64_t> g_avatar_next_try_tick{0};
+std::atomic<uint32_t> g_avatar_fail_count{0};
+std::atomic<uint64_t> g_avatar_fail_uid{0};
 std::mutex g_avatar_pending_mutex;
 std::string g_avatar_pending_bytes;
 uint64_t g_avatar_pending_uid = 0;
@@ -1137,47 +1140,58 @@ bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_byte
     return ok;
 }
 
-void fetch_localplayer_avatar(uint64_t userid)
+// Returns true when image bytes were queued for the render thread. The thumbnail API answers
+// "Pending" for avatars it has not rendered yet and rate-limits bursts, so callers retry with backoff.
+bool fetch_localplayer_avatar(uint64_t userid)
 {
     if (userid == 0)
-        return;
+        return false;
+    std::string bytes;
     std::string json;
     const std::string api = "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" + std::to_string(userid) +
                             "&size=150x150&format=Png&isCircular=false";
-    if (!winhttp_get_bytes(api, json, 256 * 1024))
-        return;
-    const std::string key = "\"imageUrl\":\"";
-    const size_t pos = json.find(key);
-    if (pos == std::string::npos)
-        return;
-    const size_t url_start = pos + key.size();
-    const size_t url_end = json.find('"', url_start);
-    if (url_end == std::string::npos || url_end <= url_start)
-        return;
-    std::string image_url = json.substr(url_start, url_end - url_start);
-    // Unescape JSON slashes.
-    std::string clean;
-    clean.reserve(image_url.size());
-    for (size_t i = 0; i < image_url.size(); ++i)
+    if (winhttp_get_bytes(api, json, 256 * 1024) && json.find("\"state\":\"Completed\"") != std::string::npos)
     {
-        if (image_url[i] == '\\' && i + 1 < image_url.size() && image_url[i + 1] == '/')
+        const std::string key = "\"imageUrl\":\"";
+        const size_t pos = json.find(key);
+        if (pos != std::string::npos)
         {
-            clean.push_back('/');
-            ++i;
+            const size_t url_start = pos + key.size();
+            const size_t url_end = json.find('"', url_start);
+            if (url_end != std::string::npos && url_end > url_start)
+            {
+                std::string clean;
+                for (size_t i = url_start; i < url_end; ++i)
+                {
+                    if (json[i] == '\\' && i + 1 < url_end && json[i + 1] == '/')
+                    {
+                        clean.push_back('/');
+                        ++i;
+                    }
+                    else
+                        clean.push_back(json[i]);
+                }
+                if (clean.rfind("https://", 0) != 0 || !winhttp_get_bytes(clean, bytes, 4 * 1024 * 1024))
+                    bytes.clear();
+            }
         }
-        else
-            clean.push_back(image_url[i]);
     }
-    std::string bytes;
-    if (!winhttp_get_bytes(clean, bytes, 4 * 1024 * 1024) || bytes.empty())
-        return;
+    if (bytes.empty())
+    {
+        // Redirecting endpoint that serves the same headshot; WinHTTP follows the redirect itself.
+        const std::string legacy = "https://www.roblox.com/headshot-thumbnail/image?userId=" + std::to_string(userid) +
+                                   "&width=150&height=150&format=png";
+        if (!winhttp_get_bytes(legacy, bytes, 4 * 1024 * 1024))
+            bytes.clear();
+    }
+    if (bytes.size() < 16)
+        return false;
     // Never touch the D3D11 device from this worker thread. The render thread
     // uploads the pending bytes on its next frame.
-    {
-        std::lock_guard<std::mutex> lock(g_avatar_pending_mutex);
-        g_avatar_pending_bytes = std::move(bytes);
-        g_avatar_pending_uid = userid;
-    }
+    std::lock_guard<std::mutex> lock(g_avatar_pending_mutex);
+    g_avatar_pending_bytes = std::move(bytes);
+    g_avatar_pending_uid = userid;
+    return true;
 }
 
 void request_localplayer_profile()
@@ -1217,12 +1231,33 @@ void request_localplayer_profile()
                             if (disp && disp[0])
                                 g_localplayer_display = disp;
                         }
-                        const uint64_t attempted = g_avatar_attempted_uid.load(std::memory_order_acquire);
-                        if (uid != 0 && uid != attempted &&
-                            (uid != previous || g_localplayer_avatar_userid.load(std::memory_order_acquire) != uid))
+                        if (uid != 0 && g_localplayer_avatar_userid.load(std::memory_order_acquire) != uid)
                         {
-                            g_avatar_attempted_uid.store(uid, std::memory_order_release);
-                            std::thread([uid]() { fetch_localplayer_avatar(uid); }).detach();
+                            if (g_avatar_fail_uid.exchange(uid, std::memory_order_acq_rel) != uid)
+                            {
+                                g_avatar_fail_count.store(0, std::memory_order_release);
+                                g_avatar_next_try_tick.store(0, std::memory_order_release);
+                            }
+                            const uint64_t tick = GetTickCount64();
+                            if (tick >= g_avatar_next_try_tick.load(std::memory_order_acquire) &&
+                                !g_avatar_fetch_busy.exchange(true, std::memory_order_acq_rel))
+                            {
+                                std::thread(
+                                    [uid]()
+                                    {
+                                        const bool ok = fetch_localplayer_avatar(uid);
+                                        const uint32_t fails =
+                                            ok ? 0 : g_avatar_fail_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+                                        g_avatar_fail_count.store(fails, std::memory_order_release);
+                                        // Success: leave time for the render thread to upload before any re-fetch.
+                                        const uint64_t wait_ms =
+                                            ok ? 15000ull : (std::min<uint64_t>(60000ull, 2000ull << std::min(fails, 5u)));
+                                        g_avatar_next_try_tick.store(GetTickCount64() + wait_ms,
+                                                                     std::memory_order_release);
+                                        g_avatar_fetch_busy.store(false, std::memory_order_release);
+                                    })
+                                    .detach();
+                            }
                         }
                     }
                 }
@@ -7273,7 +7308,8 @@ void module::core::graphics::ui::c_ui::draw()
                     const bool prof_hover = IsItemHovered();
                     sdl->AddCircleFilled(ImVec2(av_min.x + av * 0.5f, av_min.y + av * 0.5f), av * 0.5f,
                                          IM_COL32(0x34, 0x36, 0x41, 255), 28);
-                    if (c_ui::localplayer_avatar_texture)
+                    if (c_ui::localplayer_avatar_texture &&
+                        g_localplayer_avatar_userid.load(std::memory_order_acquire) == uid)
                     {
                         sdl->AddImageRounded(reinterpret_cast<ImTextureID>(c_ui::localplayer_avatar_texture), av_min,
                                              av_max, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32_WHITE, av * 0.5f);
