@@ -1,56 +1,62 @@
 import os
 
 import numpy as np
-from PIL import Image, ImageFilter
-from scipy import ndimage as ndi
+from PIL import Image
 
-# Rasterizes assets/shersploitt_logo.png into the hi-res header the About panel draws.
-# The source is an outline on a transparent background, so the closed outline is
-# filled and drawn as a solid light shape (the UI is dark).
-# The 24px Solar atlas cell looked blurry at header size, so the mark gets its
-# own texture. Run from anywhere: python tools/generate_orion_mark.py
-WIDTH, HEIGHT = 128, 80
-FIT_W, FIT_H = 120, 72
+# Rasterizes assets/shersploitt_logo.png into the texture the About panel and the
+# title bar draw. The artwork is already a solid shape (alpha is the silhouette), so
+# the alpha is used as-is: no hole filling, no morphology, no blur, which keeps the
+# razor-thin star tips of the original. The mark is cropped tight to the artwork
+# (the UI derives the draw aspect from MARK_W / MARK_H) and downscaled in linear
+# light with a mild coverage boost so the thin tips survive at 16-40 px.
+# Colour is pure white; the UI tints it. Run from anywhere:
+#   python tools/generate_orion_mark.py
+MARK_W = 96
 
 here = os.path.dirname(os.path.abspath(__file__))
 src = os.path.join(here, "..", "assets", "shersploitt_logo.png")
 out = os.path.join(here, "..", "src", "renderer", "ui", "orion_mark.hpp")
 
-source = Image.open(src).convert("RGBA")
-outline = np.array(source)[..., 3] > 16
-st = ndi.generate_binary_structure(2, 2)
-solid = ndi.binary_erosion(ndi.binary_fill_holes(ndi.binary_dilation(outline, st, iterations=6)), st, iterations=6)
-solid |= outline
-soft = Image.fromarray((solid * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.6))
-mark = Image.new("RGBA", source.size, (236, 237, 243, 0))
-mark.putalpha(soft)
-# Threshold: near-transparent noise past the artwork offsets the visible mark.
-bbox = mark.getchannel("A").point(lambda v: 255 if v > 32 else 0).getbbox()
-if bbox is None:
+alpha = np.array(Image.open(src).convert("RGBA"))[..., 3]
+ys, xs = np.where(alpha > 8)
+if xs.size == 0:
     raise SystemExit(f"{src} has no visible pixels")
-mark = mark.crop(bbox)
-scale = min(FIT_W / mark.width, FIT_H / mark.height)
-mark = mark.resize((max(1, round(mark.width * scale)), max(1, round(mark.height * scale))), Image.LANCZOS)
-canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-canvas.alpha_composite(mark, ((WIDTH - mark.width) // 2, (HEIGHT - mark.height) // 2))
-rgba = canvas.tobytes()
+pad = 2
+alpha = alpha[max(ys.min() - pad, 0):ys.max() + pad + 1, max(xs.min() - pad, 0):xs.max() + pad + 1]
+h, w = alpha.shape
+MARK_H = max(1, round(MARK_W * h / w))
+
+# Supersample 4x with Lanczos, then box-reduce for clean coverage values.
+big = Image.fromarray(alpha).resize((MARK_W * 4, MARK_H * 4), Image.LANCZOS)
+cov = np.asarray(big, dtype=np.float32).reshape(MARK_H, 4, MARK_W, 4).mean(axis=(1, 3)) / 255.0
+cov = np.clip(cov, 0.0, 1.0) ** 0.75
+a8 = np.rint(cov * 255.0).astype(np.uint8)
+rgba = np.zeros((MARK_H, MARK_W, 4), dtype=np.uint8)
+rgba[..., :3] = 255
+rgba[..., 3] = a8
+data = rgba.tobytes()
 
 lines = [
     "#pragma once",
     "",
-    "// SherSploitt mark (assets/shersploitt_logo.png) at header resolution for the About panel.",
+    "// SherSploitt mark (assets/shersploitt_logo.png), cropped to the artwork, for the About panel and title bar.",
     "// Regenerate with tools/generate_orion_mark.py. Do not edit by hand.",
     "namespace module::core::graphics::ui",
     "{",
-    f"inline constexpr int orion_mark_width = {WIDTH};",
-    f"inline constexpr int orion_mark_height = {HEIGHT};",
+    f"inline constexpr int orion_mark_width = {MARK_W};",
+    f"inline constexpr int orion_mark_height = {MARK_H};",
     "",
     "inline const unsigned char orion_mark_rgba[] = {",
 ]
-for i in range(0, len(rgba), 24):
-    lines.append("    " + " ".join(f"0x{b:02X}," for b in rgba[i:i + 24]))
+for i in range(0, len(data), 24):
+    lines.append("    " + " ".join(f"0x{b:02X}," for b in data[i:i + 24]))
 lines.append("};")
 lines.append("} // namespace module::core::graphics::ui")
 with open(out, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lines) + "\n")
-print("wrote", out, WIDTH, "x", HEIGHT)
+print("wrote", out, MARK_W, "x", MARK_H)
+
+# Preview on the UI's dark surface, 1x and 8x, for eyeballing.
+prev = Image.new("RGBA", (MARK_W, MARK_H), (24, 24, 28, 255))
+prev.alpha_composite(Image.fromarray(rgba, "RGBA"))
+prev.resize((MARK_W * 6, MARK_H * 6), Image.NEAREST).save("/tmp/mark_preview.png")
