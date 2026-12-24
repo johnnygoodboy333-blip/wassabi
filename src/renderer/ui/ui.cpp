@@ -7126,8 +7126,8 @@ void module::core::graphics::ui::c_ui::draw()
                 }
                 else
                 {
-                    draw_solar_icon(sdl, ICON_ORION_MARK,
-                                    ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
+                    draw_solar_icon(sdl, ICON_ORION_MARK, ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy),
+                                    mark_sz, kAccent);
                 }
                 {
                     ImFont* bf = blaze_brand_font();
