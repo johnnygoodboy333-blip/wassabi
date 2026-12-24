@@ -1251,7 +1251,7 @@ void request_localplayer_profile()
                                         g_avatar_fail_count.store(fails, std::memory_order_release);
                                         // Success: leave time for the render thread to upload before any re-fetch.
                                         const uint64_t wait_ms =
-                                            ok ? 15000ull : (std::min<uint64_t>(60000ull, 2000ull << std::min(fails, 5u)));
+                                            ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
                                         g_avatar_next_try_tick.store(GetTickCount64() + wait_ms,
                                                                      std::memory_order_release);
                                         g_avatar_fetch_busy.store(false, std::memory_order_release);
