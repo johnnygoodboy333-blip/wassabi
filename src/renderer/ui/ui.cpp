@@ -7179,12 +7179,19 @@ void module::core::graphics::ui::c_ui::draw()
                                 mark_sz, kAccent);
                 {
                     ImFont* bf = blaze_brand_font();
-                    const float bw_sz = 18.5f * scale;
-                    const float bw_h = bf->CalcTextSizeA(bw_sz, FLT_MAX, 0.0f, "ORION").y;
+                    const char* brand_text = ModuleInfo::BrandTitle;
+                    const float brand_track = 1.5f * scale;
+                    const float brand_avail = sidebar_w - (18.0f + 30.0f + 10.0f + 8.0f) * scale;
+                    float bw_sz = 18.5f * scale;
+                    const float natural_w = bf->CalcTextSizeA(bw_sz, FLT_MAX, 0.0f, brand_text).x +
+                                            brand_track * static_cast<float>(strlen(brand_text) - 1);
+                    if (natural_w > brand_avail)
+                        bw_sz *= brand_avail / natural_w;
+                    const float bw_h = bf->CalcTextSizeA(bw_sz, FLT_MAX, 0.0f, brand_text).y;
                     blaze_text_tracked(
                         sdl, bf, bw_sz,
                         ImVec2(s_org.x + 18.0f * scale + mark_sz + 10.0f * scale, brand_cy - bw_h * 0.5f), kTextPrimary,
-                        "ORION", 2.0f * scale);
+                        brand_text, brand_track);
                 }
 
                 static const char* const kNavLabels[6] = {"Editor",   "Console",    "Scripts",
@@ -8020,7 +8027,7 @@ void module::core::graphics::ui::c_ui::draw()
                                             }
                                             else if (entry.kind == "system")
                                             {
-                                                tag = "ORION";
+                                                tag = "SHERS";
                                                 tag_col = kTextMuted;
                                             }
                                             const ImVec2 msz =
