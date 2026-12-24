@@ -7307,7 +7307,15 @@ void module::core::graphics::ui::c_ui::draw()
             {
                 static uint64_t last_profile_poll = 0;
                 const uint64_t now_tick = GetTickCount64();
-                if (ui_panel_shown() && now_tick - last_profile_poll > 2000)
+                // Poll quickly until the profile and avatar are known, then only to notice account changes.
+                const bool profile_settled =
+                    g_localplayer_avatar_userid.load(std::memory_order_acquire) != 0 &&
+                    g_localplayer_avatar_userid.load(std::memory_order_acquire) == [&]
+                    {
+                        std::lock_guard<std::mutex> lock(g_localplayer_mutex);
+                        return g_localplayer_userid;
+                    }();
+                if (ui_panel_shown() && now_tick - last_profile_poll > (profile_settled ? 10000u : 2000u))
                 {
                     last_profile_poll = now_tick;
                     request_localplayer_profile();
@@ -9334,7 +9342,17 @@ void module::core::graphics::ui::c_ui::draw()
                                 section_label("AUTO-EXEC MANAGER");
                                 {
                                     const auto self_info = Instances::GetSelf();
-                                    const auto ae_scripts = AutoExec::ListScripts(self_info.placeId);
+                                    // Directory scan: refresh at most once a second instead of every frame.
+                                    static std::vector<AutoExec::ScriptEntry> ae_scripts_cache;
+                                    static ULONGLONG ae_scripts_tick = 0;
+                                    static uint64_t ae_scripts_place = ~0ull;
+                                    if (GetTickCount64() - ae_scripts_tick > 1000 || ae_scripts_place != self_info.placeId)
+                                    {
+                                        ae_scripts_cache = AutoExec::ListScripts(self_info.placeId);
+                                        ae_scripts_tick = GetTickCount64();
+                                        ae_scripts_place = self_info.placeId;
+                                    }
+                                    const auto& ae_scripts = ae_scripts_cache;
                                     const float ae_row_h = 34.0f * scale;
                                     const float hdr_h = 40.0f * scale;
                                     const int item_count = static_cast<int>(ae_scripts.size());
