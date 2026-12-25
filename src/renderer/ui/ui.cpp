@@ -46,17 +46,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iterator>
-#include <vector>
-#include <utility>
-#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 std::deque<module::core::graphics::ui::ui_instruction_t> module::core::graphics::ui::ui_queue;
 std::mutex module::core::graphics::ui::ui_queue_mutex;
@@ -1297,8 +1297,8 @@ bool fetch_localplayer_avatar(uint64_t userid)
     }
     if (bytes.size() < 16)
     {
-        LOGF("Profile", "avatar fetch failed for user %llu (api reply: %.120s)", static_cast<unsigned long long>(userid),
-             json.c_str());
+        LOGF("Profile", "avatar fetch failed for user %llu (api reply: %.120s)",
+             static_cast<unsigned long long>(userid), json.c_str());
         return false;
     }
     LOGF("Profile", "avatar downloaded for user %llu (%zu bytes)", static_cast<unsigned long long>(userid),
@@ -1332,8 +1332,7 @@ void maybe_fetch_avatar(uint64_t uid)
             const uint32_t fails = ok ? 0 : g_avatar_fail_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             g_avatar_fail_count.store(fails, std::memory_order_release);
             // Success: leave time for the render thread to upload before any re-fetch.
-            const uint64_t wait_ms =
-                ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
+            const uint64_t wait_ms = ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
             g_avatar_next_try_tick.store(GetTickCount64() + wait_ms, std::memory_order_release);
             g_avatar_fetch_busy.store(false, std::memory_order_release);
         })
@@ -1345,8 +1344,8 @@ void maybe_fetch_avatar(uint64_t uid)
 // scan_text_for_user_ids; the public users API then supplies the name and display name.
 struct LogUserIds
 {
-    uint64_t join_id = 0;                          // last "UserId":N next to "UserName": (join ticket JSON)
-    std::unordered_map<uint64_t, int> id_counts;   // "userid: N" occurrences
+    uint64_t join_id = 0;                        // last "UserId":N next to "UserName": (join ticket JSON)
+    std::unordered_map<uint64_t, int> id_counts; // "userid: N" occurrences
 };
 
 void scan_text_for_user_ids(const std::string& raw, LogUserIds& out)
@@ -1379,8 +1378,8 @@ void scan_text_for_user_ids(const std::string& raw, LogUserIds& out)
         {
             uint64_t v = 0;
             const std::string window = t.substr(pos, 160);
-            if (parse_digits(pos + len, v) &&
-                (window.find("\"username\"") != std::string::npos || window.find("%22username%22") != std::string::npos))
+            if (parse_digits(pos + len, v) && (window.find("\"username\"") != std::string::npos ||
+                                               window.find("%22username%22") != std::string::npos))
                 out.join_id = v;
         }
     }
@@ -7465,13 +7464,12 @@ void module::core::graphics::ui::c_ui::draw()
                 static uint64_t last_profile_poll = 0;
                 const uint64_t now_tick = GetTickCount64();
                 // Poll quickly until the profile and avatar are known, then only to notice account changes.
-                const bool profile_settled =
-                    g_localplayer_avatar_userid.load(std::memory_order_acquire) != 0 &&
-                    g_localplayer_avatar_userid.load(std::memory_order_acquire) == [&]
-                    {
-                        std::lock_guard<std::mutex> lock(g_localplayer_mutex);
-                        return g_localplayer_userid;
-                    }();
+                const bool profile_settled = g_localplayer_avatar_userid.load(std::memory_order_acquire) != 0 &&
+                                             g_localplayer_avatar_userid.load(std::memory_order_acquire) == [&]
+                {
+                    std::lock_guard<std::mutex> lock(g_localplayer_mutex);
+                    return g_localplayer_userid;
+                }();
                 if (ui_panel_shown() && now_tick - last_profile_poll > (profile_settled ? 10000u : 2000u))
                 {
                     last_profile_poll = now_tick;
@@ -7505,8 +7503,8 @@ void module::core::graphics::ui::c_ui::draw()
                 }
                 else
                 {
-                    draw_solar_icon(sdl, ICON_ORION_MARK,
-                                    ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
+                    draw_solar_icon(sdl, ICON_ORION_MARK, ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy),
+                                    mark_sz, kAccent);
                 }
                 {
                     ImFont* bf = blaze_brand_font();
@@ -9503,7 +9501,8 @@ void module::core::graphics::ui::c_ui::draw()
                                     static std::vector<AutoExec::ScriptEntry> ae_scripts_cache;
                                     static ULONGLONG ae_scripts_tick = 0;
                                     static uint64_t ae_scripts_place = ~0ull;
-                                    if (GetTickCount64() - ae_scripts_tick > 1000 || ae_scripts_place != self_info.placeId)
+                                    if (GetTickCount64() - ae_scripts_tick > 1000 ||
+                                        ae_scripts_place != self_info.placeId)
                                     {
                                         ae_scripts_cache = AutoExec::ListScripts(self_info.placeId);
                                         ae_scripts_tick = GetTickCount64();
