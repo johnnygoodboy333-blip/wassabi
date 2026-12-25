@@ -7118,16 +7118,6 @@ void module::core::graphics::ui::c_ui::draw()
         explorer_was_visible = explorer_visible;
     }
 
-    // Script folders are only needed by the script sidebar; rescan at most every 2 s
-    // and only while that sidebar is on screen.
-    const auto now = std::chrono::steady_clock::now();
-    if (c_graphics::show_ui && active_view == 0 &&
-        (last_scan == std::chrono::steady_clock::time_point{} || now - last_scan > std::chrono::seconds(2)))
-    {
-        cached_scripts = collect_explorer_scripts();
-        last_scan = now;
-    }
-
     const float scale = ui_dpi_scale_value();
     // BlazeUI geometry (tokens.json -> geometry), logical px * dpi scale.
     const float frame_pad = 10.0f * scale;
