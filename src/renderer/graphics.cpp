@@ -1619,7 +1619,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
                 }
 
                 // ── Title text ────────────────────────────────────────────────
-                const char* text = "Welcome to Orion";
+                const char* text = "Welcome to SherSploitt";
                 ImFont* font = ImGui::GetFont();
                 float fontSize = 28.0f * dpi_scale;
                 ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
