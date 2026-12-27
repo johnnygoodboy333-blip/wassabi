@@ -7691,13 +7691,12 @@ void module::core::graphics::ui::c_ui::draw()
                 static uint64_t last_profile_poll = 0;
                 const uint64_t now_tick = GetTickCount64();
                 // Poll quickly until the profile and avatar are known, then only to notice account changes.
-                const bool profile_settled =
-                    g_localplayer_avatar_userid.load(std::memory_order_acquire) != 0 &&
-                    g_localplayer_avatar_userid.load(std::memory_order_acquire) == [&]
-                    {
-                        std::lock_guard<std::mutex> lock(g_localplayer_mutex);
-                        return g_localplayer_userid;
-                    }();
+                const bool profile_settled = g_localplayer_avatar_userid.load(std::memory_order_acquire) != 0 &&
+                                             g_localplayer_avatar_userid.load(std::memory_order_acquire) == [&]
+                {
+                    std::lock_guard<std::mutex> lock(g_localplayer_mutex);
+                    return g_localplayer_userid;
+                }();
                 if (ui_panel_shown() && now_tick - last_profile_poll > (profile_settled ? 10000u : 2000u))
                 {
                     last_profile_poll = now_tick;
@@ -7731,8 +7730,8 @@ void module::core::graphics::ui::c_ui::draw()
                 }
                 else
                 {
-                    draw_solar_icon(sdl, ICON_ORION_MARK,
-                                    ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
+                    draw_solar_icon(sdl, ICON_ORION_MARK, ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy),
+                                    mark_sz, kAccent);
                 }
                 {
                     ImFont* bf = blaze_brand_font();
@@ -9758,7 +9757,8 @@ void module::core::graphics::ui::c_ui::draw()
                                     static std::vector<AutoExec::ScriptEntry> ae_scripts_cache;
                                     static ULONGLONG ae_scripts_tick = 0;
                                     static uint64_t ae_scripts_place = ~0ull;
-                                    if (GetTickCount64() - ae_scripts_tick > 1000 || ae_scripts_place != self_info.placeId)
+                                    if (GetTickCount64() - ae_scripts_tick > 1000 ||
+                                        ae_scripts_place != self_info.placeId)
                                     {
                                         ae_scripts_cache = AutoExec::ListScripts(self_info.placeId);
                                         ae_scripts_tick = GetTickCount64();
