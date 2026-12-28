@@ -31,8 +31,8 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 
-// Entry sound: assets/Entry.mp3 baked into the binary (see entry_audio.hpp).
-#include "entry_audio.hpp"
+// Splash sound: SherSploitt WAV baked into the binary (see splash_audio.hpp).
+#include "splash_audio.hpp"
 
 #include <mfapi.h>
 #include <mfplay.h>
@@ -1183,104 +1183,83 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     return true;
 }
 
-// ─── Entry sound ─────────────────────────────────────────────────────────────
-// winmm has no in-memory MP3 playback, so the embedded Entry.mp3 is written to a temp
-// file and played through MCI. The file is removed again when the splash ends.
+// ─── Splash sound ────────────────────────────────────────────────────────────
+// The SherSploitt splash WAV is baked into the binary as chunked base64 (splash_audio.hpp),
+// decoded once and played from memory with PlaySound.
 namespace
 {
-std::wstring s_entry_path;
-bool s_entry_playing = false;
-bool s_mf_started = false;
-IMFPMediaPlayer* s_entry_player = nullptr;
-
-void entry_audio_stop();
-bool entry_mf_ensure();
-
-bool entry_mf_ensure()
+inline const unsigned char* b64_decode_table()
 {
-    if (s_mf_started)
-        return true;
-    // The render thread may already own a COM apartment; MTA mismatch is not fatal.
-    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(co) && co != RPC_E_CHANGED_MODE)
+    static unsigned char table[256];
+    static bool built = false;
+    if (!built)
     {
-        LOGF("Graphics", "Entry audio: CoInitializeEx failed (0x%08lX)", static_cast<unsigned long>(co));
-        return false;
+        for (int i = 0; i < 256; ++i)
+            table[i] = 0xFF;
+        const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i)
+            table[static_cast<unsigned char>(alphabet[i])] = static_cast<unsigned char>(i);
+        built = true;
     }
-    const HRESULT hr = MFStartup(MF_VERSION);
-    if (FAILED(hr))
-    {
-        LOGF("Graphics", "Entry audio: MFStartup failed (0x%08lX)", static_cast<unsigned long>(hr));
-        return false;
-    }
-    s_mf_started = true;
-    return true;
+    return table;
 }
+
+std::vector<unsigned char> decode_splash_wav()
+{
+    const unsigned char* table = b64_decode_table();
+    std::string joined;
+    joined.reserve(kSplashWavChunkCount * 12001);
+    for (size_t chunk = 0; chunk < kSplashWavChunkCount; ++chunk)
+        joined.append(kSplashWavChunks[chunk]);
+    const char* src = joined.c_str();
+    const size_t src_len = joined.size();
+
+    std::vector<unsigned char> out;
+    out.reserve(kSplashWavRawSize);
+
+    unsigned int buffer = 0;
+    int bits_collected = 0;
+
+    for (size_t i = 0; i < src_len; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(src[i]);
+        if (c == '=' || c == '\0')
+            break;
+        const unsigned char val = table[c];
+        if (val == 0xFF)
+            continue; // skip any stray whitespace/newlines, just in case
+
+        buffer = (buffer << 6) | val;
+        bits_collected += 6;
+        if (bits_collected >= 8)
+        {
+            bits_collected -= 8;
+            out.push_back(static_cast<unsigned char>((buffer >> bits_collected) & 0xFF));
+        }
+    }
+
+    return out;
+}
+
+std::vector<unsigned char> s_splash_wav_bytes; // PlaySound(SND_MEMORY) does not copy: must outlive playback
 
 void entry_audio_start()
 {
-    if (s_entry_player)
-        entry_audio_stop();
-
-    wchar_t tmp[MAX_PATH]{};
-    const DWORD n = GetTempPathW(MAX_PATH, tmp);
-    if (n == 0 || n >= MAX_PATH)
+    if (s_splash_wav_bytes.empty())
+        s_splash_wav_bytes = decode_splash_wav();
+    if (s_splash_wav_bytes.size() < 44 || std::memcmp(s_splash_wav_bytes.data(), "RIFF", 4) != 0)
     {
-        LOGF("Graphics", "Entry audio: GetTempPath failed (gle=%lu)", GetLastError());
+        LOGF("Graphics", "Splash audio: decode failed (%zu bytes)", s_splash_wav_bytes.size());
         return;
     }
-    s_entry_path = std::wstring(tmp) + L"orion_entry_" + std::to_wstring(GetCurrentProcessId()) + L".mp3";
-    HANDLE file =
-        CreateFileW(s_entry_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        LOGF("Graphics", "Entry audio: cannot create temp file (gle=%lu)", GetLastError());
-        s_entry_path.clear();
-        return;
-    }
-    DWORD written = 0;
-    const BOOL ok = WriteFile(file, kEntryMp3, static_cast<DWORD>(kEntryMp3Size), &written, nullptr);
-    CloseHandle(file);
-    if (!ok || written != kEntryMp3Size)
-    {
-        LOGF("Graphics", "Entry audio: temp file write failed (gle=%lu)", GetLastError());
-        DeleteFileW(s_entry_path.c_str());
-        s_entry_path.clear();
-        return;
-    }
-    if (!entry_mf_ensure())
-    {
-        DeleteFileW(s_entry_path.c_str());
-        s_entry_path.clear();
-        return;
-    }
-    IMFPMediaPlayer* player = nullptr;
-    const HRESULT hr = MFPCreateMediaPlayer(s_entry_path.c_str(), TRUE, MFP_OPTION_NONE, nullptr, nullptr, &player);
-    if (FAILED(hr) || !player)
-    {
-        LOGF("Graphics", "Entry audio: MFPCreateMediaPlayer failed (0x%08lX)", static_cast<unsigned long>(hr));
-        DeleteFileW(s_entry_path.c_str());
-        s_entry_path.clear();
-        return;
-    }
-    s_entry_player = player;
-    s_entry_playing = true;
-    LOGF("Graphics", "Entry audio: playing Entry.mp3 (%lu bytes)", static_cast<unsigned long>(kEntryMp3Size));
+    const BOOL ok = PlaySoundA(reinterpret_cast<LPCSTR>(s_splash_wav_bytes.data()), nullptr,
+                               SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    LOGF("Graphics", "Splash audio: PlaySoundA(%zu bytes) -> %s", s_splash_wav_bytes.size(), ok ? "ok" : "failed");
 }
 
 void entry_audio_stop()
 {
-    if (s_entry_player)
-    {
-        s_entry_player->Stop();
-        s_entry_player->Shutdown();
-        s_entry_player->Release();
-        s_entry_player = nullptr;
-    }
-    s_entry_playing = false;
-    if (!s_entry_path.empty())
-        DeleteFileW(s_entry_path.c_str());
-    s_entry_path.clear();
+    PlaySoundA(nullptr, nullptr, 0);
 }
 } // namespace
 
@@ -1563,7 +1542,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
                                   IM_COL32(0, 0, 0, static_cast<int>(140.0f * alpha)));
 
                 // Planet backdrop behind the splash, centred at the bottom.
-                if (ui::c_ui::planet_bg_texture)
+                if (false) // SherSploitt splash has no planet backdrop
                 {
                     const float aspect =
                         static_cast<float>(ui::planet_bg_height) / static_cast<float>(ui::planet_bg_width);
