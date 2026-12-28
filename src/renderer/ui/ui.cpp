@@ -7557,7 +7557,9 @@ void module::core::graphics::ui::c_ui::draw()
         if (Begin("##orion_root", nullptr,
                   ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoDocking |
-                      ImGuiWindowFlags_NoBringToFrontOnFocus))
+                      ImGuiWindowFlags_NoBringToFrontOnFocus |
+                      // While the panel fades out it must not react to clicks meant for the game.
+                      (panel_shown && panel_allowed ? 0 : ImGuiWindowFlags_NoInputs)))
         {
             ImDrawList* dl = GetWindowDrawList();
             const ImVec2 origin = GetWindowPos();

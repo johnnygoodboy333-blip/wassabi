@@ -1586,13 +1586,24 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
             // hidden/faded out; so does the welcome splash (own fade).
             if (list == splash_list || ImGui::IsNotificationDrawList(list))
                 continue;
-            // Only the main panel (##orion_root) fades with ui_alpha. Everything
-            // else — background/foreground drawing lists, notifications, popups,
+            // Only the main panel (##orion_root) and its popups fade with ui_alpha. Everything
+            // else — background/foreground drawing lists, notifications,
             // floating properties/script windows and Lua ImGui windows — stays
             // at full opacity while the main panel is hidden.
             const char* owner = list->_OwnerName ? list->_OwnerName : "";
             if (std::strcmp(owner, "##orion_root") != 0)
-                continue;
+            {
+                // Popups opened from the panel (combo lists, context menus, tooltips) are separate
+                // root windows with their own draw lists; while the panel is fading they must fade
+                // with it instead of staying solid and vanishing in one frame. Once the panel is
+                // fully closed they are left alone, because Lua/tool windows own popups of their own.
+                const bool panel_popup = std::strncmp(owner, "##Popup_", 8) == 0 ||
+                                         std::strncmp(owner, "##Combo_", 8) == 0 ||
+                                         std::strncmp(owner, "##Menu_", 7) == 0 ||
+                                         std::strncmp(owner, "##Tooltip_", 10) == 0;
+                if (!panel_popup || clamped <= 0.0f)
+                    continue;
+            }
             if (list->VtxBuffer.Size == 0)
                 continue;
             if (clamped <= 0.0f)
