@@ -466,6 +466,7 @@ void register_lib(lua_State* L)
 
     // rconsoletop
     Environment->make_global(L, "rconsoletop", rconsoletop, funcnameinc++);
+    Environment->make_global(L, "rconsoleclose", rconsoledestroy, funcnameinc++);
 
     // rconsolehidden (alias for rconsolehide)
     Environment->make_global(L, "rconsolehidden", rconsolehide, funcnameinc++);

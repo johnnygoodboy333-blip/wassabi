@@ -1,211 +1,119 @@
-use std::convert::TryFrom;
+//! The words of a function. An operation has its second word in it, and a NOP
+//! stands where that was: the place of a word in the list is its place in the
+//! bytecode.
 
-use crate::op_code::OpCode;
+#[cfg(test)]
+use crate::op_code::OpCode::LOP_LOADN;
+use crate::op_code::{
+    ALL,
+    OpCode::{self, LOP_COVERAGE, LOP_JUMPX, LOP_NOP},
+};
 
-/*
-
-registers in () are not used
-f prefix means no registers are used but its parsed as said type
-
-LOP_NOP, f abc
-LOP_BREAK, f abc
-LOP_LOADNIL, a (bc)
-LOP_LOADB, abc
-LOP_LOADN, ad
-LOP_LOADK, ad
-LOP_MOVE, ab (c)
-LOP_GETGLOBAL, a (b) c aux
-LOP_SETGLOBAL, a (b) c aux
-LOP_GETUPVAL, ab (c)
-LOP_SETUPVAL, ab (c)
-LOP_CLOSEUPVALS, a (bc)
-LOP_GETIMPORT, ad aux
-LOP_GETTABLE, abc
-LOP_SETTABLE, abc
-LOP_GETTABLEKS, abc aux
-LOP_SETTABLEKS, abc aux
-LOP_GETTABLEN, abc
-LOP_SETTABLEN, abc
-LOP_NEWCLOSURE, ad
-LOP_NAMECALL, abc aux
-LOP_CALL, abc
-LOP_RETURN, ab (c)
-LOP_JUMP, (a) d
-LOP_JUMPBACK, (a) d
-LOP_JUMPIF, ad
-LOP_JUMPIFNOT, ad
-LOP_JUMPIFEQ, ad aux
-LOP_JUMPIFLE, ad aux
-LOP_JUMPIFLT, ad aux
-LOP_JUMPIFNOTEQ, ad aux
-LOP_JUMPIFNOTLE, ad aux
-LOP_JUMPIFNOTLT, ad aux
-LOP_ADD, abc
-LOP_SUB, abc
-LOP_MUL, abc
-LOP_DIV, abc
-LOP_MOD, abc
-LOP_POW, abc
-LOP_ADDK, abc
-LOP_SUBK, abc
-LOP_MULK, abc
-LOP_DIVK, abc
-LOP_MODK, abc
-LOP_POWK, abc
-LOP_AND, abc
-LOP_OR, abc
-LOP_ANDK, abc
-LOP_ORK, abc
-LOP_CONCAT, abc
-LOP_NOT, ab (c)
-LOP_MINUS, ab (c)
-LOP_LENGTH, ab (c)
-LOP_NEWTABLE, ab (c) aux
-LOP_DUPTABLE, ad
-LOP_SETLIST, abc aux
-LOP_FORNPREP, ad
-LOP_FORNLOOP, ad
-LOP_FORGLOOP, ad aux
-LOP_FORGPREP_INEXT, ad
-LOP_FORGLOOP_INEXT, ad
-LOP_FORGPREP_NEXT, ad
-LOP_FORGLOOP_NEXT, ad
-LOP_GETVARARGS, ab (c)
-LOP_DUPCLOSURE, ad
-LOP_PREPVARARGS, a (bc)
-LOP_LOADKX, a (bc) aux
-LOP_JUMPX, e
-LOP_FASTCALL, a (b) c
-LOP_COVERAGE, e
-LOP_CAPTURE, ab (c)
-LOP_JUMPIFEQK, ad aux
-LOP_JUMPIFNOTEQK, ad aux
-LOP_FASTCALL1, abc
-LOP_FASTCALL2, abc aux
-LOP_FASTCALL2K, abc aux
-LOP_FORGPREP, ad
-
-LOP_IDIV, abc
-
-store aud mh
-
-*/
-
-#[derive(Debug, Clone, Copy)]
-pub enum Instruction {
-    BC {
-        op_code: OpCode,
-        a: u8,
-        b: u8,
-        c: u8,
-        aux: u32,
-    },
-    AD {
-        op_code: OpCode,
-        a: u8,
-        d: i16,
-        aux: u32,
-    },
-    E {
-        op_code: OpCode,
-        e: i32,
-    },
+/// A word with its opcode decoded, and the one behind it if that belongs to it.
+/// Which of the fields mean something depends on the operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Word {
+    pub code: OpCode,
+    pub a: u8,
+    pub b: u8,
+    pub c: u8,
+    /// The second word, or 0.
+    pub aux: u32,
 }
 
-impl Instruction {
-    pub fn parse(insn: u32, encode_key: u8) -> Result<Instruction, nom::error::ErrorKind> {
-        let op_code = (insn & 0xFF) as u8;
-        let op_code = op_code.wrapping_mul(encode_key);
-        match op_code {
-            0
-            | 1
-            | 2
-            | 3
-            | 6..=11
-            | 13..=18
-            | 20..=22
-            | 33..=53
-            | 55
-            | 60
-            | 63
-            | 65
-            | 66
-            | 68
-            | 70
-            | 71..=75
-            | 81
-            | 82
-            // v9/v10/v11 ABC opcodes: GETUDATAKS(83) SETUDATAKS(84) NAMECALLUDATA(85)
-            // NEWCLASSMEMBER(86) CALLFB(87). CMPPROTO(88) is AD-form (handled below).
-            | 83
-            | 84
-            | 85
-            | 86
-            // NATIVECALL(62) is an ABC-form call (it mirrors CALL: A=func, B=nargs,
-            // C=nresults), NOT AD-form. Decoding it as AD scrambled A/B/C (L5). It is
-            // a runtime/JIT pseudo-op and does not appear in serialized v9 bytecode,
-            // so this is correctness hardening (the v9 corpus is byte-identical).
-            | 62
-            | 87
-            // FASTPCALL(89, v14): ABC-form like FASTCALL (A=pcall/xpcall id,
-            // B=explicit argument count, C=skip to the following CALL).
-            | 89 => {
-                let (a, b, c) = Self::parse_abc(insn);
+/// What the first byte of a word says.
+#[derive(Clone, Copy)]
+struct Said {
+    code: OpCode,
+    known: bool,
+    /// All bits if the next word belongs to it.
+    second: u32,
+}
 
-                Ok(Self::BC {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    a,
-                    b,
-                    c,
-                    aux: 0,
-                })
-            }
-            // 88 = CMPPROTO (AD-form: A register + D jump offset + AUX proto id).
-            4 | 5 | 12 | 19 | 23..=32 | 54 | 56..=59 | 61 | 64 | 76..=80 | 88 => {
-                let (a, d) = Self::parse_ad(insn);
+/// A debugger put it over another one: read as a NOP.
+const PATCHED: usize = 97;
 
-                Ok(Self::AD {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    a,
-                    d,
-                    aux: 0,
-                })
-            }
-            67 | 69 => {
-                let e = Self::parse_e(insn);
+const SAID: [Said; 256] = {
+    let mut all = [Said { code: LOP_NOP, known: false, second: 0 }; 256];
+    let mut at = 0;
+    while at < ALL.len() {
+        all[at] = Said { code: ALL[at], known: true, second: if ALL[at].has_aux() { u32::MAX } else { 0 } };
+        at += 1;
+    }
+    all[PATCHED].known = true;
+    all
+};
 
-                Ok(Self::E {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    e,
-                })
-            }
-            97 => Ok(Self::BC {
-                op_code: OpCode::try_from(0).unwrap(),
-                a: 0,
-                b: 0,
-                c: 0,
-                aux: 0,
-            }),
-            _ => Err(nom::error::ErrorKind::Tag),
+impl Word {
+    /// What stands for the second word of an operation.
+    pub const NOP: Self = Self::bc(LOP_NOP, 0, 0, 0);
+
+    pub const fn bc(code: OpCode, a: u8, b: u8, c: u8) -> Self {
+        Self { code, a, b, c, aux: 0 }
+    }
+
+    #[cfg(test)]
+    pub fn ad(code: OpCode, a: u8, d: i32) -> Self {
+        let [low, middle, high, _] = d.to_le_bytes();
+        if matches!(code, LOP_JUMPX | LOP_COVERAGE) { Self::bc(code, low, middle, high) } else { Self::bc(code, a, low, middle) }
+    }
+
+    #[cfg(test)]
+    pub const fn with_aux(self, aux: u32) -> Self {
+        Self { aux, ..self }
+    }
+
+    /// The offset of a jump, a small number or an index: `b` and `c`, or all
+    /// that an operation has in its word.
+    #[inline(always)]
+    pub fn d(self) -> i32 {
+        if matches!(self.code, LOP_JUMPX | LOP_COVERAGE) {
+            i32::from_le_bytes([0, self.a, self.b, self.c]) >> 8
+        } else {
+            i32::from(i16::from_le_bytes([self.b, self.c]))
         }
     }
 
-    fn parse_abc(insn: u32) -> (u8, u8, u8) {
-        let a = ((insn >> 8) & 0xFF) as u8;
-        let b = ((insn >> 16) & 0xFF) as u8;
-        let c = ((insn >> 24) & 0xFF) as u8;
-
-        (a, b, c)
+    /// The words of a function, each opcode multiplied with `key`. Nobody can guess
+    /// which operation comes next, so all words are treated alike: each may be
+    /// the second one of what was read before it. What it says as an operation is
+    /// looked up in any case: then the look at one word waits for no other. And its
+    /// code is looked up again, not chosen: a choice may become a branch.
+    pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static &'static str> {
+        let Some((&first, rest)) = words.split_first() else { return Ok(Vec::new()) };
+        // All bits if the next word is a second one.
+        let mut second = 0;
+        let mut known = true;
+        let mut read = |[code, a, b, c]: [u8; 4]| {
+            let code = code.wrapping_mul(key);
+            let said = SAID[usize::from(code)];
+            let own = !second;
+            second = said.second & own;
+            known &= said.known | (own == 0);
+            // As a word of its own a second one is all zeros, which is a NOP.
+            let [code, a, b, c] = (u32::from_le_bytes([code, a, b, c]) & own).to_le_bytes();
+            (Self::bc(SAID[usize::from(code)].code, a, b, c), second)
+        };
+        let mut all = Vec::with_capacity(words.len());
+        let (mut before, mut takes) = read(first);
+        all.extend(rest.iter().map(|&word| {
+            let done = Self { aux: u32::from_le_bytes(word) & takes, ..before };
+            (before, takes) = read(word);
+            done
+        }));
+        all.push(before);
+        match (known, takes) {
+            (false, _) => Err(&"an unknown operation"),
+            (_, 0) => Ok(all),
+            _ => Err(&"the second word of an operation is missing"),
+        }
     }
+}
 
-    fn parse_ad(insn: u32) -> (u8, i16) {
-        let a = ((insn >> 8) & 0xFF) as u8;
-        let d = ((insn >> 16) & 0xFFFF) as i16;
-
-        (a, d)
-    }
-
-    fn parse_e(insn: u32) -> i32 {
-        (insn as i32) >> 8
+#[test]
+fn offsets_have_all_the_bits_of_their_layout() {
+    for d in [0, 1, -1, 0x7fff, -0x8000] {
+        assert_eq!(Word::ad(LOP_LOADN, 7, d).d(), d);
+        assert_eq!(Word::ad(LOP_JUMPX, 0, d << 8).d(), d << 8);
     }
 }

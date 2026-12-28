@@ -239,6 +239,7 @@ void register_lib(lua_State* L)
     Environment->make_global(L, "replaceclosure", Closures::hookfunction, funcnameinc++);
     Environment->make_global(L, "newcclosure", Closures::newcclosure, funcnameinc++);
     Environment->make_global(L, "newlclosure", Closures::newlclosure, funcnameinc++);
+    Environment->make_global(L, "wrapclosure", Closures::newcclosure, funcnameinc++);
     Environment->make_global(L, "isnewcclosure", Closures::isnewcclosure, funcnameinc++);
     Environment->make_global(L, "iscustomcclosure", Closures::isnewcclosure, funcnameinc++);
     Environment->make_global(L, "getwrappedoriginal", Closures::getwrappedoriginal, funcnameinc++);
@@ -267,6 +268,7 @@ void register_lib(lua_State* L)
     Environment->make_global(L, "sethiddenstack", Closures::setstackhidden, funcnameinc++);
     Environment->make_global(L, "set_stack_hidden", Closures::setstackhidden, funcnameinc++);
     Environment->make_global(L, "ishiddenstack", Closures::ishiddenstack, funcnameinc++);
+    Environment->make_global(L, "ishidden", Closures::ishiddenstack, funcnameinc++);
     Environment->make_global(L, "isstackhidden", Closures::ishiddenstack, funcnameinc++);
     Environment->make_global(L, "is_stack_hidden", Closures::ishiddenstack, funcnameinc++);
     Environment->make_global(L, "setname", Closures::setname, funcnameinc++);

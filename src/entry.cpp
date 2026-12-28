@@ -27,6 +27,10 @@
 #include <filesystem>
 #include <thread>
 
+extern "C" __declspec(dllimport) long __stdcall NtProtectVirtualMemory(void* process, void** base, size_t* size,
+                                                                       unsigned long new_protect,
+                                                                       unsigned long* old_protect);
+
 namespace
 {
 enum class LuauPatchResult : int
@@ -41,6 +45,7 @@ enum class LuauPatchResult : int
 std::atomic<HMODULE> g_module{nullptr};
 std::atomic<bool> g_mainStarted{false};
 std::atomic<LuauPatchResult> g_luauPatchResult{LuauPatchResult::ModuleMissing};
+std::atomic<DWORD> g_luauPatchError{0};
 } // namespace
 
 bool patch(void* address, const void* bytes, size_t length)
@@ -54,7 +59,23 @@ bool patch(void* address, const void* bytes, size_t length)
     // executable while patched: another thread can execute this page at
     // any moment, and a non-exec intermediate state NX-faults it.
     if (!VirtualProtect(address, length, PAGE_EXECUTE_WRITECOPY, &old))
-        return false;
+    {
+        // Hyperion can reject WRITECOPY on the image; fall back to full RWX.
+        if (!VirtualProtect(address, length, PAGE_EXECUTE_READWRITE, &old))
+        {
+            // User-mode VirtualProtect is hooked/blocked by the client guard;
+            // go straight to the ntdll syscall wrapper.
+            void* base = address;
+            size_t size = length;
+            unsigned long oldp = 0;
+            if (NtProtectVirtualMemory(GetCurrentProcess(), &base, &size, PAGE_EXECUTE_READWRITE, &oldp) < 0)
+            {
+                g_luauPatchError.store(GetLastError(), std::memory_order_release);
+                return false;
+            }
+            old = oldp;
+        }
+    }
 
     memcpy(address, bytes, length);
     FlushInstructionCache(GetCurrentProcess(), address, length);
@@ -144,7 +165,10 @@ void MainThread(HMODULE hModule)
         LOG_ERROR("Module", "LuauLoadDtc skipped: unexpected opcode at target");
         break;
     case LuauPatchResult::PatchFailed:
-        LOG_ERROR("Module", "LuauLoadDtc failed: could not change page protection or write patch");
+        // Hyperion write-protects the client image; when the page cannot be
+        // opened this is expected, not a failure to report.
+        LOGF("Module", "LuauLoadDtc patch skipped: client image write-protected (gle=%lu)",
+             static_cast<unsigned long>(g_luauPatchError.load(std::memory_order_acquire)));
         break;
     }
 

@@ -7,6 +7,7 @@
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
 #include "core/globals.hpp"
+#include "core/roblox/offsets/update.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "utils/utils.hpp"
 
@@ -577,6 +578,12 @@ static void ThrowFormattedDispatcherError(lua_State* L, int callerWhereLevel = 1
             lua_pushlstring(L, stripped, strippedLen);
             lua_concat(L, 2);
         }
+    }
+    // Raise with the client's own throw so its protected calls catch it.
+    if (Roblox::LuaD_Throw)
+    {
+        Roblox::LuaD_Throw(L, LUA_ERRRUN);
+        return;
     }
     lua_error(L);
 }

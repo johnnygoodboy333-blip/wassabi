@@ -273,7 +273,8 @@ void StartBackgroundVerify()
                 const std::filesystem::path dllPath = CurrentModulePath();
                 if (dllPath.empty())
                 {
-                    LOG_WARN("Signature", "Could not resolve active module path for verification");
+                    // Manual-mapped loads have no module entry on disk to verify.
+                    LOG_INFO("Signature", "Module path unavailable (manual map); skipping signature verification");
                     return;
                 }
                 const std::filesystem::path sidecarPath = dllPath.wstring() + L".sig";

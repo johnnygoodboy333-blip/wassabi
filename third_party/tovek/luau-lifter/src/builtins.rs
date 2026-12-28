@@ -3,20 +3,6 @@
 //! which runs instead when the environment is not the standard one, names the
 //! builtin by one of these paths.
 
-/// Whether some call takes all results of a builtin that gives one: at -O2
-/// Luau takes that one.
-pub(crate) fn spreads_one_result(chunk: &crate::deserializer::chunk::Chunk) -> bool {
-    use crate::{instruction::Instruction, op_code::OpCode::*};
-    chunk.functions.iter().any(|function| function.instructions.iter().enumerate().any(|(pc, instruction)| match *instruction {
-        Instruction::BC { op_code: LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3, a, c, .. }
-            if ast::untruncate_arguments::one_result_builtin(a) =>
-        {
-            matches!(function.instructions.get(pc + usize::from(c) + 1), Some(Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, c: 0, .. }))
-        }
-        _ => false,
-    }))
-}
-
 /// The paths that name builtin `id`, or `None` for an id whose name the
 /// compiler takes from its options (the vector constructor, Roblox's
 /// `Vector3.new`) or that this table does not know.
@@ -158,4 +144,98 @@ pub(crate) fn builtin_paths(id: u8) -> Option<&'static [&'static str]> {
         134 => &["table.clear"],
         _ => return None,
     })
+}
+
+/// A function of a library, or a global with an empty name for the library.
+pub(crate) type Path<'a> = (&'a [u8], &'a [u8]);
+
+/// Whether calls of it may take a fast path when compiled.
+pub(crate) fn is_fast((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"assert" | b"type" | b"typeof" | b"rawset" | b"rawget" | b"rawequal" | b"unpack" | b"select" | b"rawlen"
+                | b"getmetatable" | b"setmetatable" | b"tonumber" | b"tostring"
+        ),
+        b"math" => !matches!(name, b"random" | b"randomseed" | b"noise" | b"map"),
+        b"string" => matches!(name, b"byte" | b"char" | b"len" | b"sub"),
+        b"table" => matches!(name, b"insert" | b"unpack"),
+        b"bit32" | b"buffer" | b"vector" | b"integer" => true,
+        b"Vector3" => name == b"new",
+        _ => false,
+    }
+}
+
+/// Whether it gives one result, whatever it is given.
+pub(crate) fn gives_one((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"type" | b"typeof" | b"rawset" | b"rawget" | b"rawequal" | b"rawlen" | b"getmetatable" | b"setmetatable"
+                | b"tonumber" | b"tostring" | b"require" | b"tick" | b"time"
+        ),
+        b"os" => matches!(name, b"clock" | b"time" | b"date" | b"difftime"),
+        b"math" => !matches!(name, b"frexp" | b"modf" | b"randomseed"),
+        b"string" => matches!(name, b"char" | b"len" | b"sub" | b"format" | b"rep" | b"lower" | b"upper" | b"reverse"),
+        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"concat" | b"find"),
+        b"bit32" => true,
+        b"buffer" => name.starts_with(b"read") || matches!(name, b"create" | b"fromstring" | b"tostring" | b"len"),
+        b"vector" => true,
+        b"integer" => true,
+        b"Instance" | b"Vector3" | b"Vector2" | b"CFrame" | b"Color3" | b"ColorSequence" | b"ColorSequenceKeypoint"
+        | b"NumberSequence" | b"NumberSequenceKeypoint" | b"NumberRange" | b"UDim" | b"UDim2" | b"Rect" | b"Ray"
+        | b"Region3" | b"BrickColor" | b"TweenInfo" | b"Random" | b"DateTime" | b"Font" | b"RaycastParams"
+        | b"OverlapParams" => {
+            name.starts_with(b"new") || name.starts_with(b"from") || matches!(name, b"Angles" | b"lookAt" | b"now")
+        }
+        _ => false,
+    }
+}
+
+/// Whether it gives something, never nil, or raises. For Roblox's constructors
+/// by their names.
+pub(crate) fn makes((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(name, b"type" | b"typeof" | b"setmetatable" | b"tostring" | b"rawlen" | b"rawequal"),
+        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"pack" | b"concat"),
+        b"string" => name == b"split" || gives_one((library, name)),
+        b"os" => matches!(name, b"time" | b"date" | b"clock"),
+        b"math" | b"bit32" | b"vector" | b"buffer" | b"integer" => gives_one((library, name)),
+        b"coroutine" => matches!(name, b"create" | b"wrap"),
+        b"debug" | b"task" | b"utf8" => false,
+        _ => {
+            name.starts_with(b"new") || name.starts_with(b"from") || matches!(name, b"Angles" | b"lookAt" | b"now" | b"identity")
+        }
+    }
+}
+
+/// Whether nothing but its result tells that it was called.
+pub(crate) fn only_calculates((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"type" | b"typeof" | b"tostring" | b"tonumber" | b"rawget" | b"rawequal" | b"rawlen" | b"getmetatable" | b"select"
+        ),
+        b"math" => !matches!(name, b"random" | b"randomseed"),
+        b"string" => name != b"gsub",
+        b"bit32" | b"vector" | b"integer" => true,
+        b"buffer" => name.starts_with(b"read") || matches!(name, b"len" | b"tostring"),
+        _ => false,
+    }
+}
+
+/// How many numbers a function takes that raises unless it gets that many.
+pub(crate) fn takes((library, name): Path) -> Option<usize> {
+    match (library, name) {
+        (
+            b"math",
+            b"abs" | b"acos" | b"asin" | b"ceil" | b"cosh" | b"cos" | b"deg" | b"exp" | b"floor" | b"log10" | b"rad"
+            | b"sinh" | b"sin" | b"sqrt" | b"tanh" | b"tan" | b"sign" | b"round",
+        )
+        | (b"bit32", b"bnot") => Some(1),
+        (b"math", b"atan2" | b"fmod" | b"ldexp" | b"pow")
+        | (b"bit32", b"arshift" | b"lrotate" | b"lshift" | b"rrotate" | b"rshift") => Some(2),
+        (b"math", b"clamp") => Some(3),
+        _ => None,
+    }
 }

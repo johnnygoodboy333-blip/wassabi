@@ -382,6 +382,7 @@ class c_ui
     static inline void* explorer_icon_atlas = nullptr;
     // D3D11 shader resource view of the hi-res Orion mark (About header).
     static inline void* orion_mark_atlas = nullptr;
+    static inline void* planet_bg_texture = nullptr;
 };
 
 inline std::unique_ptr<c_ui> ui = std::make_unique<c_ui>();

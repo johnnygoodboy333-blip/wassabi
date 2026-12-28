@@ -155,6 +155,7 @@
     <ClCompile Include="src\core\bridge\bridge.cpp" />
     <ClCompile Include="src\core\mcp\mcp_server.cpp" />
     <ClCompile Include="src\core\scheduler\scheduler.cpp" />
+    <ClCompile Include="src\core\runtime\orion_fls.cpp" />
     <ClCompile Include="src\core\updater\updater.cpp" />
     <ClCompile Include="src/core/remotespy/remotespy.cpp" />
     <ClCompile Include="src\entry.cpp" />

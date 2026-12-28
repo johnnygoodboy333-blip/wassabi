@@ -1,0 +1,939 @@
+//! What a chunk says about its functions that no function tells alone: where
+//! each is made, what its upvalues are, on which lines it stands, which
+//! variables the compiler recorded and which globals are the libraries. One
+//! walk over the code gathers it.
+
+mod walk;
+
+use super::{
+    input::Guarded,
+    ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span, operands::clobbered},
+    tree::Lines,
+};
+use crate::{
+    classes::HIDDEN,
+    deserializer::{
+        chunk::Chunk,
+        constant::Constant,
+        function::{Function, LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
+    },
+    instruction::Word,
+    op_code::{
+        ALL,
+        OpCode::{self, *},
+    },
+};
+use std::sync::OnceLock;
+pub(in crate::engine) use walk::{Facts, GUARDED, MISPLACED, Refused, walk as facts};
+
+/// A set of operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Ops(pub u128);
+
+impl Ops {
+    pub const fn of(codes: &[OpCode]) -> Self {
+        let (mut bits, mut at) = (0, 0);
+        while at < codes.len() {
+            bits |= 1 << codes[at] as u8;
+            at += 1;
+        }
+        Self(bits)
+    }
+
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub fn has(self, code: OpCode) -> bool {
+        self.0 >> code as u8 & 1 != 0
+    }
+
+    pub fn any(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    fn insert(&mut self, code: OpCode) {
+        self.0 |= 1 << code as u8;
+    }
+}
+
+/// The same as a table, for a set that is asked for at every operation.
+pub(in crate::engine) struct Codes([bool; 256]);
+
+impl Codes {
+    pub const fn of(codes: &[OpCode]) -> Self {
+        let (mut all, mut at) = ([false; 256], 0);
+        while at < codes.len() {
+            all[codes[at] as usize] = true;
+            at += 1;
+        }
+        Self(all)
+    }
+
+    pub fn has(&self, code: OpCode) -> bool {
+        self.0[code as usize]
+    }
+}
+
+/// One function of the chunk. [`Program::function`] has the rest.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Proto {
+    pub ops: Ops,
+    /// Every `return` gives one value.
+    pub returns_one: bool,
+    /// It loads a library table as a whole, so a member may be read off it.
+    pub loads_library: bool,
+    /// Some of its code stands on a line where a function before it has code:
+    /// only then it can hold a copy of one Luau inlined.
+    pub shares_lines: bool,
+    /// Some of its code stands on a line where a function behind it has code:
+    /// only then such a copy can be of this one.
+    pub lends_lines: bool,
+    /// The lines from its header to its last one, if its code has any.
+    pub reach: Lines,
+    /// The last of them is known to be that of its `end`: one that falls off
+    /// its end returns there.
+    pub ends: bool,
+    /// Types are recorded for its variables, or for those that functions in it
+    /// share with it.
+    pub typed: bool,
+    /// The first place that makes it, in the function it was written in.
+    creation: u32,
+    /// Runs of the side arrays of [`Program`].
+    lines: Span,
+    ranges: Span,
+    slots: Span,
+    jumps: Span,
+}
+
+impl Proto {
+    /// One that nothing is seen of yet.
+    const EMPTY: Self = Self {
+        ops: Ops(0),
+        returns_one: true,
+        loads_library: false,
+        shares_lines: false,
+        lends_lines: false,
+        reach: Lines { first: 0, last: 0 },
+        ends: false,
+        typed: false,
+        creation: NONE,
+        lines: Span { start: 0, end: 0 },
+        ranges: Span { start: 0, end: 0 },
+        slots: Span { start: 0, end: 0 },
+        jumps: Span { start: 0, end: 0 },
+    };
+}
+
+/// An operation that moves control: every one that jumps, and every RETURN.
+/// One stands behind the last word of each block that does not run into the
+/// next. A comparison with the two booleans it loads is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Jump {
+    /// Its first word; the longer jump it may have been given stands before it.
+    pub pc: u32,
+    /// The word it jumps to, over the longer jump; [`NOWHERE`] of a RETURN.
+    pub target: u32,
+}
+
+/// The target of what does not jump.
+pub(in crate::engine) const NOWHERE: u32 = u32::MAX;
+
+/// A place that makes a closure of `child`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Creation {
+    pub home: ProtoId,
+    pub child: ProtoId,
+    /// The NEWCLOSURE or DUPCLOSURE.
+    pub pc: Pc,
+    /// The next place that makes the same function.
+    next: u32,
+}
+
+/// A variable the compiler recorded: it lives in `reg` from the first word
+/// behind its initializer to the last word of its scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Range {
+    pub reg: Reg,
+    pub start: Pc,
+    pub end: Pc,
+    /// For [`Program::string`]; 0 if none was recorded or it cannot be written.
+    pub name: u32,
+    /// Two variables that are never written may share a register (`local b = a`).
+    /// The code cannot tell them apart: all values are the owner's, which is
+    /// the range itself for all others.
+    pub owner: RangeId,
+    /// Native code records no names, and the range starts above the initializer.
+    pub native: bool,
+}
+
+/// An upvalue of a function.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Slot {
+    /// Nothing writes the variable once a closure has it.
+    pub readonly: bool,
+    /// The function, or one inside it, writes it.
+    pub written: bool,
+    /// The variable it is, seen from the place that makes the function where it
+    /// was written; none for the main function.
+    pub root: Option<Root>,
+}
+
+/// A variable by the word that captures it first, going outwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Root {
+    pub home: ProtoId,
+    /// The CAPTURE.
+    pub pc: Pc,
+    pub reg: Reg,
+    /// REF: the variable itself. Else a copy of a value that never changes.
+    pub shared: bool,
+}
+
+/// What the strings of the chunk name, whatever for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Texts {
+    /// `getfenv` or `setfenv`: any global may be anything.
+    pub environment: bool,
+    pub debug: bool,
+    pub info: bool,
+    pub traceback: bool,
+    /// Something `debug.info` could be asked for names with.
+    pub name_query: bool,
+}
+
+/// What a CAPTURE word gives to a closure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Captured {
+    Value(Reg),
+    Shared(Reg),
+    Parent(u8),
+    /// A class for its private members alone, which the source does not show: the
+    /// one that is declared here, or that of an upvalue.
+    Hidden(Option<u8>),
+}
+
+/// What the whole script says that the values and the plan of any function may
+/// depend on.
+#[derive(Default)]
+pub(in crate::engine) struct Rules {
+    flags: [bool; 6],
+    globals: Vec<u8>,
+}
+
+impl Rules {
+    pub fn of(program: &Program) -> Self {
+        let Program { exact, threads, optimized, keeps_registers, libraries, replaceable, .. } = *program;
+        Self { flags: [exact, threads, optimized, keeps_registers, libraries, replaceable], globals: program.globals.clone() }
+    }
+
+    /// Whether they are the same for the functions of a program that has some code
+    /// less.
+    pub fn hold_in(&self, program: &Program) -> bool {
+        const TOLD: u8 = BUILTIN | LIBRARY | WRITTEN;
+        self.flags == Self::of(program).flags
+            && self.globals.iter().zip(&program.globals).all(|(was, is)| is & SEEN == 0 || (was ^ is) & TOLD == 0)
+    }
+}
+
+pub(in crate::engine) struct Program<'a> {
+    pub chunk: &'a Chunk<'a>,
+    /// What the opcodes are multiplied with: 203 in bytecode of Roblox.
+    pub key: u8,
+    pub protos: Vec<Proto>,
+    /// By the function that makes the closure, then by word.
+    pub creations: Vec<Creation>,
+    pub texts: Texts,
+    /// The compiler recorded all variables: a value outside every range is a
+    /// temporary, also in a function that has none.
+    pub exact: bool,
+    /// How many lines hold code.
+    pub distinct_lines: u32,
+    /// The words of the longest function.
+    pub longest: usize,
+    /// The compiler sent jumps to jumps straight to their end (O1 and O2).
+    pub threads: bool,
+    /// Some operation is there that only O1 and O2 write.
+    pub optimized: bool,
+    /// The compiler keeps the register of a variable for all of its scope. That
+    /// of Roblox, and of Luau since its bytecode of version 14, gives it to the
+    /// next variable as soon as nothing reads the first any more.
+    pub keeps_registers: bool,
+    /// A library path the chunk does not write keeps what it has at load.
+    libraries: bool,
+    /// The host may have put functions of its own in their place.
+    pub replaceable: bool,
+    lines: Vec<u32>,
+    /// See [`Facts::last_on_line`].
+    last_on_line: Vec<u32>,
+    ranges: Vec<Range>,
+    slots: Vec<Slot>,
+    jumps: Vec<Jump>,
+    /// By string: what a global of this name is.
+    globals: Vec<u8>,
+    /// Calls the VM had put a copy of the function beside, by where they stand.
+    pub guarded: Vec<Guarded>,
+    /// By slot: see [`Self::holds`].
+    held: OnceLock<Vec<Option<ProtoId>>>,
+}
+
+/// Without optimizations a constant has a register, and a global no path.
+const OPTIMIZED: Ops = Ops::of(&[
+    LOP_GETIMPORT, LOP_GETTABLEN, LOP_SETTABLEN, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK,
+    LOP_SUBRK, LOP_DIVRK, LOP_ANDK, LOP_ORK, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FASTCALL,
+    LOP_FASTCALL1, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FASTCALL3, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_DUPCLOSURE,
+]);
+
+/// Bits of [`Program::globals`].
+const SEEN: u8 = 1;
+const BUILTIN: u8 = 2;
+const LIBRARY: u8 = 4;
+const WRITTEN: u8 = 8;
+/// A source can call a method so.
+const METHOD: u8 = 16;
+
+/// What the opcodes of Roblox's bytecode are multiplied with.
+const ROBLOX: u8 = 203;
+
+/// No script is so long. Forged tables would make the arrays by line large.
+const LAST_LINE: i32 = 4 * 1024 * 1024;
+
+const NONE: u32 = u32::MAX;
+
+impl Captured {
+    /// What a CAPTURE says.
+    pub fn of(word: Word) -> Self {
+        let Word { a: kind, b, .. } = word;
+        match kind {
+            0 => Self::Value(Reg(b)),
+            1 => Self::Shared(Reg(b)),
+            2 => Self::Parent(b),
+            kind => Self::Hidden((kind & !HIDDEN == 2).then_some(b)),
+        }
+    }
+}
+
+impl<'a> Program<'a> {
+    /// `replaceable`: any library function may be another one.
+    pub fn new(chunk: &'a Chunk<'a>, key: u8, replaceable: bool) -> Self {
+        let facts = facts(chunk).unwrap_or_else(|refused| panic!("no program: {}", refused.message));
+        Self::with(chunk, facts, key, replaceable)
+    }
+
+    pub fn with(chunk: &'a Chunk<'a>, facts: Facts, key: u8, replaceable: bool) -> Self {
+        let texts = texts(&chunk.string_table);
+        let optimized = facts.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
+        let mut this = Self {
+            chunk,
+            key,
+            optimized,
+            keeps_registers: key != ROBLOX && (chunk.version < 14 || !optimized),
+            protos: facts.protos,
+            creations: facts.creations,
+            texts,
+            exact: false,
+            distinct_lines: facts.distinct_lines,
+            longest: facts.longest,
+            threads: facts.threads,
+            libraries: !replaceable && !facts.hidden && !texts.environment,
+            replaceable,
+            lines: facts.lines,
+            last_on_line: facts.last_on_line,
+            ranges: Vec::new(),
+            slots: facts.slots,
+            jumps: facts.jumps,
+            globals: facts.globals,
+            guarded: facts.guarded,
+            held: OnceLock::new(),
+        };
+        this.connect();
+        this.record();
+        this
+    }
+
+    pub fn proto(&self, id: ProtoId) -> &Proto {
+        &self.protos[id.index()]
+    }
+
+    pub fn function(&self, id: ProtoId) -> &'a Function<'a> {
+        &self.chunk.functions[id.index()]
+    }
+
+    pub fn main(&self) -> ProtoId {
+        ProtoId(self.chunk.main as u32)
+    }
+
+    /// The line of each word, 0 if unknown; empty if the function has none.
+    pub fn lines(&self, id: ProtoId) -> &[u32] {
+        &self.lines[self.proto(id).lines.range()]
+    }
+
+    /// Whether a function behind this one has code on the line too.
+    pub fn is_shared(&self, line: u32, by: ProtoId) -> bool {
+        line != 0 && self.last_on_line.get(line as usize).is_some_and(|&last| last > by.0 + 1)
+    }
+
+    /// Whether lines tell functions apart. In a script on one line they do not.
+    pub fn lines_tell(&self) -> bool {
+        self.distinct_lines > 1 && self.distinct_lines as usize * 2 >= self.protos.len()
+    }
+
+    pub fn ranges(&self, id: ProtoId) -> &[Range] {
+        &self.ranges[self.proto(id).ranges.range()]
+    }
+
+    pub fn slots(&self, id: ProtoId) -> &[Slot] {
+        &self.slots[self.proto(id).slots.range()]
+    }
+
+    /// In the order of the words.
+    pub fn jumps(&self, id: ProtoId) -> &[Jump] {
+        &self.jumps[self.proto(id).jumps.range()]
+    }
+
+    /// Whether the compiler recorded the variables of a function. The VM keeps
+    /// none of one it rewrote, and those of one whose words were moved are lost.
+    pub fn is_exact(&self, id: ProtoId) -> bool {
+        self.exact && !self.function(id).moved && self.guarded.binary_search_by_key(&id.index(), |call| call.caller).is_err()
+    }
+
+    /// A string by its number in a constant or a name, which count from 1.
+    pub fn string(&self, index: usize) -> Option<&'a [u8]> {
+        self.chunk.string_table.get(index.checked_sub(1)?).copied()
+    }
+
+    /// What the source calls a function.
+    #[cfg(test)]
+    pub fn name(&self, id: ProtoId) -> Option<&'a [u8]> {
+        self.string(self.function(id).function_name)
+    }
+
+    /// Where a function is made in the code it was written in. Copies of the
+    /// code around it make it elsewhere too.
+    pub fn creation(&self, id: ProtoId) -> Option<&Creation> {
+        self.creations.get(self.proto(id).creation as usize)
+    }
+
+    /// All places that make a function, in order.
+    pub fn creations(&self, id: ProtoId) -> impl Iterator<Item = &Creation> {
+        std::iter::successors(self.creation(id), |last| self.creations.get(last.next as usize))
+    }
+
+    /// Whether the code it was written in makes it at one place. A loop Luau
+    /// wrote out makes it at several, and none of them has the name.
+    pub fn made_once(&self, id: ProtoId) -> bool {
+        let mut places = self.creations(id);
+        places.next().is_some_and(|first| places.next().is_none_or(|second| second.home != first.home))
+    }
+
+    /// What a closure is given, by upvalue.
+    pub fn captured(&self, creation: &Creation) -> impl Iterator<Item = Captured> {
+        let count = usize::from(self.function(creation.child).num_upvalues);
+        let first = creation.pc.index() + 1;
+        self.function(creation.home).instructions[first..first + count].iter().map(|&word| Captured::of(word))
+    }
+
+    /// The one function an upvalue is wherever its function is made. Few ask, so
+    /// all are found when the first one does.
+    pub fn holds(&self, id: ProtoId, slot: u8) -> Option<ProtoId> {
+        self.held.get_or_init(|| self.find_held())[self.proto(id).slots.start as usize + usize::from(slot)]
+    }
+
+    fn find_held(&self) -> Vec<Option<ProtoId>> {
+        let mut held = vec![None; self.slots.len()];
+        let mut made = vec![false; self.protos.len()];
+        let mut work = ssa::Workspace::default();
+        // Outer functions first: their upvalues are known then.
+        for home in (0..self.protos.len() as u32).rev().map(ProtoId) {
+            if !self.proto(home).ops.has(LOP_CAPTURE) {
+                continue;
+            }
+            // What cannot be built is not printed either.
+            let Ok(ir) = ssa::build(self, home, &[], &mut work) else { continue };
+            for site in &ir.closures {
+                let first = !std::mem::replace(&mut made[site.child.index()], true);
+                let slots = self.proto(site.child).slots.range();
+                for (slot, capture) in slots.zip(&ir.captures[site.captures.range()]) {
+                    let function = match *capture {
+                        Capture::Value(value) => ir.function(value),
+                        Capture::Shared(_) | Capture::Hidden(_) => None,
+                        Capture::Parent(outer) => held[self.proto(home).slots.start as usize + usize::from(outer)],
+                    };
+                    held[slot] = function.filter(|_| first || held[slot] == function);
+                }
+            }
+            work.recycle(*ir);
+        }
+        held
+    }
+
+    /// Whether the game compiled it.
+    pub fn is_game(&self) -> bool {
+        self.key == 203
+    }
+
+    /// Whether an import (the word behind GETIMPORT) or a global is a standard
+    /// one nobody can change: reading it gives the same value at any time.
+    pub fn fixed_import(&self, function: &Function, path: u32) -> bool {
+        let name = |at: u32| global(function, path >> at & 1023);
+        match path >> 30 {
+            1 => name(20).is_some_and(|root| self.fixed_global(root)),
+            2 => name(20).is_some_and(|root| self.fixed_library(root)),
+            _ => false,
+        }
+    }
+
+    /// By the number of its name, which counts from 1.
+    pub fn fixed_global(&self, name: usize) -> bool {
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (BUILTIN | WRITTEN) == BUILTIN)
+    }
+
+    /// Whether every member of the global is fixed.
+    pub fn fixed_library(&self, name: usize) -> bool {
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (LIBRARY | WRITTEN) == LIBRARY)
+    }
+
+    /// Whether a global is the library of that name, also where nothing names
+    /// it yet.
+    pub fn is_library(&self, name: &[u8]) -> bool {
+        self.libraries
+            && self.chunk.string_table.iter().zip(&self.globals).all(|(&global, bits)| bits & WRITTEN == 0 || global != name)
+    }
+
+    /// Library functions keep the signatures they have at load.
+    pub fn standard(&self) -> bool {
+        self.libraries
+    }
+
+    /// Where each function is made, and what that says about its upvalues.
+    fn connect(&mut self) {
+        let mut ordered = true;
+        for at in (0..self.creations.len()).rev() {
+            let creation = &mut self.creations[at];
+            let first = &mut self.protos[creation.child.index()].creation;
+            creation.next = std::mem::replace(first, at as u32);
+            ordered &= creation.child < creation.home;
+        }
+        if self.slots.is_empty() {
+            return;
+        }
+        if !ordered {
+            // Luau writes a function behind those inside it.
+            self.slots.fill(Slot { readonly: false, written: true, root: None });
+            return;
+        }
+        let slot = |of: ProtoId, at: usize| self.protos[of.index()].slots.start as usize + at;
+        let mut slots = std::mem::take(&mut self.slots);
+        // Inner functions come first: what they write is known.
+        for creation in &self.creations {
+            for (at, captured) in self.captured(creation).enumerate() {
+                if let Captured::Parent(outer) = captured
+                    && slots[slot(creation.child, at)].written
+                {
+                    slots[slot(creation.home, usize::from(outer))].written = true;
+                }
+            }
+        }
+        // And outer ones come last: their own upvalues are known, going back.
+        let mut made = vec![false; self.protos.len()];
+        for creation in self.creations.iter().rev() {
+            let first = !std::mem::replace(&mut made[creation.child.index()], true);
+            for (at, captured) in self.captured(creation).enumerate() {
+                let root = |reg, shared| {
+                    Some(Root { home: creation.home, pc: Pc(creation.pc.0 + 1 + at as u32), reg, shared })
+                };
+                let (constant, root) = match captured {
+                    Captured::Value(reg) => (true, root(reg, false)),
+                    Captured::Shared(reg) => (false, root(reg, true)),
+                    Captured::Hidden(_) => (true, None),
+                    Captured::Parent(outer) => {
+                        let outer = slots[slot(creation.home, usize::from(outer))];
+                        (outer.readonly, outer.root)
+                    }
+                };
+                let slot = &mut slots[slot(creation.child, at)];
+                slot.readonly = constant && (first || slot.readonly) && !slot.written;
+                slot.root = root;
+            }
+        }
+        self.slots = slots;
+    }
+
+    /// The variables the compiler recorded: by name for a debugger, or by
+    /// register for the native code generator.
+    fn record(&mut self) {
+        let functions = &self.chunk.functions;
+        let native = functions.iter().any(|f| f.flags & (LPF_NATIVE_MODULE | LPF_NATIVE_FUNCTION) != 0);
+        self.exact = native || functions.iter().any(|f| f.has_debug_info);
+        if !self.exact {
+            return;
+        }
+        let mut found = Vec::new();
+        for (id, function) in functions.iter().enumerate() {
+            found.clear();
+            let words = function.instructions.len();
+            let mut add = |reg: u8, start: usize, end: usize, name: u32, native: bool| {
+                // Nothing reads a variable whose range is empty, but it has a name.
+                if (start < end || start == end && name != 0) && end <= words && reg < function.max_stack_size {
+                    let (start, end) = (Pc(start as u32), Pc(end as u32));
+                    found.push((found.len(), Range { reg: Reg(reg), start, end, name, owner: RangeId::NONE, native }));
+                }
+            };
+            for local in &function.debug_locals {
+                let named = self.string(local.name_index).is_some_and(is_name);
+                add(local.register, local.start_pc, local.end_pc, if named { local.name_index as u32 } else { 0 }, false);
+            }
+            if let Some(types) = &function.type_info
+                && native
+                && function.debug_locals.is_empty()
+            {
+                for local in &types.local_types {
+                    // The type of a temporary is told for one operation.
+                    let first = function.instructions.get(local.start_pc);
+                    let first = first.map_or(1, |&word| 1 + usize::from(word.code.has_aux()));
+                    if local.end_pc > local.start_pc + first {
+                        add(local.register, local.start_pc, local.end_pc, 0, true);
+                    }
+                }
+            }
+            // Those that start first own the register, the longer ones before
+            // the shorter. A scope lists its variables in order, but the scope
+            // around it comes later: of a loop's variable and one made from it
+            // at the head of the body, the last one listed is the loop's.
+            const HEADERS: Ops = Ops::of(&[LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT]);
+            let looped = |range: &Range| {
+                range.start.0 != 0
+                    && matches!(function.instructions[range.start.index() - 1],
+                        Word { code: op_code, a, .. } if HEADERS.has(op_code) && range.reg.0 >= a)
+            };
+            found.sort_by_key(|(at, range)| {
+                (range.start, std::cmp::Reverse(range.end), if looped(range) { usize::MAX - at } else { *at })
+            });
+            let start = self.ranges.len();
+            let mut owners = [RangeId::NONE; 256];
+            for (at, &(_, range)) in found.iter().enumerate() {
+                let owner = &mut owners[usize::from(range.reg.0)];
+                if !owner.known() || self.ranges[start + owner.index()].end <= range.start {
+                    *owner = RangeId(at as u32);
+                }
+                self.ranges.push(Range { owner: *owner, ..range });
+            }
+            self.protos[id].ranges = Span::between(start, self.ranges.len());
+        }
+    }
+}
+
+/// What the compiler can put a longer jump in front of.
+const JUMPS: Ops = Ops::of(&[
+    LOP_JUMP, LOP_JUMPBACK, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOTEQ,
+    LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FORNPREP,
+    LOP_FORNLOOP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_FORGLOOP,
+]);
+
+/// Whether a word is a JUMPX that is the longer jump of the operation behind it.
+pub(in crate::engine) fn is_trampoline(code: &[Word], pc: usize) -> bool {
+    pc > 0
+        && code.get(pc).is_some_and(|word| word.code == LOP_JUMPX)
+        && code[pc - 1].code == LOP_JUMP
+        && code[pc - 1].d() == 1
+        && code.get(pc + 1).is_some_and(|over| over.d() == -2 && JUMPS.has(over.code))
+}
+
+/// `JUMPIFcmp +2; LOADB r x +1; LOADB r y`: the comparison as a value. `next`:
+/// the word behind it.
+pub(in crate::engine) fn comparison(word: Word, code: &[Word], next: usize) -> Option<Comparison> {
+    if word.d() != 2 {
+        return None;
+    }
+    let jumps_on_true = match word.code {
+        LOP_JUMPIFEQ | LOP_JUMPIFLT | LOP_JUMPIFLE => true,
+        LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => false,
+        LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => word.aux >> 31 == 0,
+        _ => return None,
+    };
+    let [
+        Word { code: LOP_LOADB, a: result, b, c: 1, .. },
+        Word { code: LOP_LOADB, a: other, b: jumped, c: 0, .. },
+        ..,
+    ] = *code.get(next..)?
+    else {
+        return None;
+    };
+    (result == other && matches!((b, jumped), (0, 1) | (1, 0))).then_some(Comparison { result: Reg(result), negate: (b == 1) == jumps_on_true })
+}
+
+/// The number of the string a constant is.
+fn global(function: &Function, constant: u32) -> Option<usize> {
+    match function.constants.get(constant as usize) {
+        Some(&Constant::String(name)) if name != 0 => Some(name),
+        _ => None,
+    }
+}
+
+fn texts(strings: &[&[u8]]) -> Texts {
+    let mut texts = Texts::default();
+    // Few begin and end like one of these.
+    let near = |text: &&&[u8]| {
+        let of = |byte: Option<&u8>| byte.map_or(0, |&byte| ENDS[usize::from(byte)]);
+        of(text.first()) & of(text.last()) >> 1 & 1 != 0
+    };
+    for &text in strings.iter().filter(near) {
+        match text {
+            b"getfenv" | b"setfenv" => texts.environment = true,
+            b"debug" => texts.debug = true,
+            b"info" => texts.info = true,
+            b"traceback" => texts.traceback = true,
+            _ => {
+                texts.name_query |=
+                    text.len() <= 5 && text.contains(&b'n') && text.iter().all(|letter| b"slnaf".contains(letter));
+            }
+        }
+    }
+    texts
+}
+
+/// By byte: 1 if one of the [`texts`] begins with it, 2 if one ends with it.
+const ENDS: [u8; 256] = {
+    let mut all = [0; 256];
+    let (first, last) = (b"gsditlnaf", b"vgoekslnaf");
+    let mut at = 0;
+    while at < first.len() {
+        all[first[at] as usize] |= 1;
+        at += 1;
+    }
+    at = 0;
+    while at < last.len() {
+        all[last[at] as usize] |= 2;
+        at += 1;
+    }
+    all
+};
+
+/// Whether source can call something so.
+pub(crate) fn is_name(name: &[u8]) -> bool {
+    // High in every byte that is a letter, a digit or `_`.
+    let in_names = |eight: u64| {
+        let low = eight & !HIGH;
+        let from = |bytes: u64, first: u8| bytes + EACH * u64::from(0x80 - first);
+        let small = low | EACH * 0x20;
+        let letter = from(small, b'a') & !from(small, b'z' + 1);
+        let digit = from(low, b'0') & !from(low, b'9' + 1);
+        let score = HIGH - (low ^ EACH * u64::from(b'_'));
+        (letter | digit | score) & !eight
+    };
+    let [first, ..] = name else { return false };
+    !first.is_ascii_digit()
+        && all_bytes(name, |eight| !in_names(eight))
+        && !(name.len() <= 8 && first.is_ascii_lowercase() && is_keyword(name))
+}
+
+/// A one, or the high bit, in each of eight bytes.
+pub(in crate::engine) const EACH: u64 = u64::from_le_bytes([1; 8]);
+pub(in crate::engine) const HIGH: u64 = EACH << 7;
+
+/// High in every one of eight bytes that is one of `first..=last`, letters of ASCII.
+pub(in crate::engine) fn between(eight: u64, first: u8, last: u8) -> u64 {
+    let low = eight & !HIGH;
+    let from = low + EACH * u64::from(0x80 - first);
+    from & !(low + EACH * u64::from(0x7F - last)) & !eight & HIGH
+}
+
+/// Whether all bytes of a text are of one kind. Looks at eight at a time, and
+/// at the first and the last ones always: no two texts in a row have the same
+/// length, and nobody guesses where a loop over the bytes ends. `odd`: high in
+/// some byte iff one of the eight is of another kind.
+pub(in crate::engine) fn all_bytes(text: &[u8], odd: impl Fn(u64) -> u64) -> bool {
+    let (first, last) = if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        (u64::from_le_bytes(*first), u64::from_le_bytes(*last))
+    } else if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        let all = u64::from(u32::from_le_bytes(*first)) << 32 | u64::from(u32::from_le_bytes(*last));
+        (all, all)
+    } else if let Some(&first) = text.first() {
+        let all = text.iter().fold(EACH * u64::from(first), |all, &byte| all << 8 | u64::from(byte));
+        (all, all)
+    } else {
+        return true;
+    };
+    let mut all = odd(first) | odd(last);
+    if text.len() > 16 {
+        for &eight in text[8..].as_chunks().0 {
+            all |= odd(u64::from_le_bytes(eight));
+        }
+    }
+    all & HIGH == 0
+}
+
+fn is_keyword(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"and"
+            | b"break"
+            | b"do"
+            | b"else"
+            | b"elseif"
+            | b"end"
+            | b"false"
+            | b"for"
+            | b"function"
+            | b"if"
+            | b"in"
+            | b"local"
+            | b"nil"
+            | b"not"
+            | b"or"
+            | b"repeat"
+            | b"return"
+            | b"then"
+            | b"true"
+            | b"until"
+            | b"while"
+    )
+}
+
+/// The globals every environment has from the start, without the libraries.
+#[rustfmt::skip]
+fn is_builtin(name: &[u8]) -> bool {
+    matches!(name, b"assert" | b"error" | b"getmetatable" | b"setmetatable" | b"ipairs" | b"pairs" | b"next" | b"pcall"
+        | b"xpcall" | b"print" | b"rawequal" | b"rawget" | b"rawset" | b"rawlen" | b"select" | b"tonumber" | b"tostring"
+        | b"type" | b"typeof" | b"unpack" | b"require" | b"newproxy" | b"gcinfo" | b"game" | b"workspace" | b"Workspace"
+        | b"script" | b"plugin" | b"shared" | b"_G" | b"tick" | b"time" | b"wait" | b"spawn" | b"delay" | b"warn"
+        | b"elapsedTime" | b"settings" | b"UserSettings")
+}
+
+/// Those whose members nobody writes.
+#[rustfmt::skip]
+fn is_library(name: &[u8]) -> bool {
+    matches!(name, b"math" | b"string" | b"table" | b"bit32" | b"utf8" | b"os" | b"coroutine" | b"buffer" | b"vector"
+        | b"integer" | b"debug" | b"task" | b"Instance" | b"Vector3" | b"Vector2" | b"Vector3int16" | b"Vector2int16"
+        | b"CFrame" | b"Color3" | b"ColorSequence" | b"ColorSequenceKeypoint" | b"NumberSequence"
+        | b"NumberSequenceKeypoint" | b"NumberRange" | b"UDim" | b"UDim2" | b"Rect" | b"Ray" | b"Region3"
+        | b"Region3int16" | b"BrickColor" | b"TweenInfo" | b"Random" | b"DateTime" | b"PhysicalProperties" | b"Font"
+        | b"Faces" | b"Axes" | b"PathWaypoint" | b"RaycastParams" | b"OverlapParams" | b"SharedTable" | b"Content")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::input::Input;
+
+    #[test]
+    fn names_are_made_of_letters_digits_and_scores() {
+        for length in 1..20 {
+            for (at, byte) in (0..length).flat_map(|at| (0..=255).map(move |byte| (at, byte))) {
+                let mut name = vec![b'Z'; length];
+                name[at] = byte;
+                let fits = byte == b'_' || byte.is_ascii_alphanumeric() && !(at == 0 && byte.is_ascii_digit());
+                assert_eq!(is_name(&name), fits, "{byte} at {at} of {length}");
+            }
+        }
+        assert!(!is_name(b"") && !is_name(b"end") && !is_name(b"function") && is_name(b"End") && is_name(b"ends"));
+    }
+
+    fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
+        let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };
+        let chunk = program.chunk;
+        let program = Program::new(&chunk, 1, false);
+        look(&program, &|name| {
+            let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
+            ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"))
+        });
+    }
+
+    const SHAPES: &[u8] = include_bytes!("../../tests/fixtures/ssa_shapes.luaubc");
+
+    #[test]
+    fn upvalues_are_followed_to_the_variables_they_are() {
+        with(SHAPES, |program, id| {
+            let (step, library, reset) = (id("step"), id("library"), id("reset"));
+            let main = program.main();
+            // `count` is written, by both functions that have it.
+            for writer in [step, reset] {
+                let slot = program.slots(writer)[0];
+                assert!(slot.written && !slot.readonly && slot.root.unwrap().shared);
+                assert_eq!(program.holds(writer, 0), None);
+            }
+            assert_eq!(program.slots(step)[0].root.unwrap().reg, program.slots(reset)[0].root.unwrap().reg);
+            // `lib`, then `step`.
+            let slots = program.slots(library);
+            assert!(slots.iter().all(|slot| slot.readonly && !slot.written && slot.root.unwrap().home == main));
+            assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
+            assert_eq!(program.creation(library).map(|made| made.home), Some(main));
+            assert!(program.made_once(library) && program.creation(main).is_none());
+            // Through a function that only hands it on.
+            assert!(program.slots(id("resetter"))[0].written);
+            assert!(program.proto(id("operands")).returns_one && !program.proto(id("written")).returns_one);
+        });
+    }
+
+    /// Luau never writes a copied value. If a chunk does, nothing is known.
+    #[test]
+    fn a_copy_that_is_written_is_not_constant() {
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.chunk;
+        let named = |function: &Function| chunk.string_table[function.function_name - 1] == b"spin";
+        let spin = chunk.functions.iter().position(|function| function.function_name != 0 && named(function)).unwrap();
+        assert!(Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
+        for word in &mut chunk.functions[spin].instructions {
+            if let Word { code: code @ LOP_GETUPVAL, .. } = word {
+                *code = LOP_SETUPVAL;
+            }
+        }
+        assert!(!Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
+    }
+
+    #[test]
+    fn every_text_that_tells_something_is_seen() {
+        assert!(texts(&[b"getfenv"]).environment && texts(&[b"setfenv"]).environment);
+        assert!(texts(&[b"debug"]).debug && texts(&[b"info"]).info && texts(&[b"traceback"]).traceback);
+        let query = |text: &[u8]| texts(&[b"", text]).name_query;
+        assert!([&b"n"[..], b"sn", b"nsl", b"lnaf", b"fan", b"slnaf"].into_iter().all(query));
+        assert!(![&b"s"[..], b"name", b"nx", b"xn", b"slnafs"].into_iter().any(query));
+    }
+
+    #[test]
+    fn a_library_is_fixed_until_the_chunk_writes_it() {
+        with(SHAPES, |program, _| {
+            let main = program.function(program.main());
+            let imports: Vec<_> = main.instructions.iter().filter_map(|word| match *word {
+                Word { code: LOP_GETIMPORT, aux, .. } => Some(program.fixed_import(main, aux)),
+                _ => None,
+            }).collect();
+            // `math` and `shared`.
+            assert_eq!(imports, [true, true]);
+        });
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.chunk;
+        assert!(!Program::new(&chunk, 1, true).standard());
+        let math = chunk.string_table.iter().position(|text| *text == b"math").unwrap() + 1;
+        assert!(Program::new(&chunk, 1, false).fixed_library(math));
+        // One store makes this one anybody's, and no other.
+        let main = &mut chunk.functions[chunk.main];
+        main.constants.push(Constant::String(math));
+        let store = Word::bc(LOP_SETGLOBAL, 0, 0, 0).with_aux(main.constants.len() as u32 - 1);
+        main.instructions.extend([store, Word::bc(LOP_NOP, 0, 0, 0)]);
+        let program = Program::new(&chunk, 1, false);
+        assert!(!program.fixed_library(math) && program.standard());
+        chunk.string_table.push(b"getfenv");
+        assert!(!Program::new(&chunk, 1, false).standard());
+    }
+
+    #[test]
+    fn lines_tell_which_functions_may_hold_a_copy() {
+        with(SHAPES, |program, id| {
+            assert_eq!(program.lines(id("step"))[0], 5);
+            assert!(program.lines_tell() && !program.proto(id("numbers")).shares_lines);
+        });
+        // No script is so long: arrays by line would take gigabytes.
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.chunk;
+        let far = [(1i32 << 30).to_le_bytes()];
+        chunk.functions[0].lines.as_mut().unwrap().steps = far[..].into();
+        assert!(Program::new(&chunk, 1, false).lines(ProtoId(0)).iter().all(|&line| line == 0));
+        // The third function on the lines of the first.
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.chunk;
+        let steps = chunk.functions[0].lines.clone().unwrap().steps;
+        chunk.functions[2].lines.as_mut().unwrap().steps = steps;
+        assert!(Program::new(&chunk, 1, false).protos[2].shares_lines);
+    }
+}

@@ -7358,13 +7358,11 @@ void module::core::graphics::ui::c_ui::draw()
     if (!panel_allowed)
         set_ui_panel_shown(false);
 
-    // Eased fade in/out; the renderer scales every vertex's alpha by ui_alpha.
+    // The renderer scales every vertex's alpha by ui_alpha. No fade in/out:
+    // the panel appears and disappears instantly.
     const bool panel_shown = ui_panel_shown();
     const float fade_target = (panel_shown && panel_allowed) ? 1.0f : 0.0f;
-    const float fade_dt = ImMin(GetIO().DeltaTime, 0.1f);
-    ui_alpha += (fade_target - ui_alpha) * ImMin(1.0f, fade_dt * 16.0f);
-    if (ImFabs(fade_target - ui_alpha) < 0.003f)
-        ui_alpha = fade_target;
+    ui_alpha = fade_target;
     const bool main_panel_visible = (panel_shown && panel_allowed) || ui_alpha > 0.001f;
     if (!main_panel_visible && !has_persistent_overlay())
         return;

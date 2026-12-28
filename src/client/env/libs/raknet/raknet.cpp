@@ -2294,6 +2294,7 @@ int raknet_is_enabled(lua_State* L)
 
 void register_lib(lua_State* L)
 {
+    const int entryTop = lua_gettop(L);
     if (!FeatureGates::RaknetEnabled())
     {
         // Real compatibility: RakNet stays as a table with is_enabled=false and
@@ -2306,6 +2307,7 @@ void register_lib(lua_State* L)
         lua_pushvalue(L, -1);
         lua_setglobal(L, ("RakNet"));
         lua_setglobal(L, ("raknet"));
+        lua_settop(L, entryTop);
         return;
     }
     g_hookLua = L;
@@ -2416,5 +2418,6 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("remove_send_hook"), Raknet::raknet_remove_send_hook, funcnameinc++);
     Environment->make_global(L, ("add_receive_hook"), Raknet::raknet_add_receive_hook, funcnameinc++);
     Environment->make_global(L, ("remove_receive_hook"), Raknet::raknet_remove_receive_hook, funcnameinc++);
+    lua_settop(L, entryTop);
 }
 } // namespace Raknet

@@ -432,6 +432,7 @@ static Closure* make_chain_closure(lua_State* L, Closure* target, int idx);
 static std::unordered_map<lua_State*, int> g_pr;
 static void set_pr_ref(lua_State* L)
 {
+    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     auto it = g_pr.find(L);
     if (it != g_pr.end() && it->second > LUA_REFNIL)
         lua_unref(L, it->second);
@@ -511,6 +512,7 @@ static std::unordered_set<lua_State*> g_borrowedUd;
 
 static void hlclean(lua_State* L, lua_State* hl)
 {
+    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     if (g_borrowedUd.erase(hl) > 0 && hl->userdata == L->userdata)
         hl->userdata = nullptr;
     auto ri = g_pr.find(L);
@@ -547,6 +549,8 @@ static int oproxy_impl(lua_State* L)
         setclvalue(L, L->top++, orig);
         lua_insert(L, 1);
         lua_call(L, n, LUA_MULTRET);
+        if (L->status == LUA_YIELD || L->status == LUA_BREAK || L->status == SCHEDULED_REENTRY)
+            return -1;
         return lua_gettop(L);
     }
     OReq rq;
@@ -562,17 +566,7 @@ static int oproxy_impl(lua_State* L)
 }
 static int oproxy(lua_State* L)
 {
-    DWORD __exc = 0;
-    __try
-    {
-        return oproxy_impl(L);
-    }
-    __except (__exc = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-    OutputDebugStringA(("[SEH CRASH] oproxy\n"));
-    luaL_error(L, ("[SEH] oproxy (0x%08X)"), __exc);
-    return 0;
+    return oproxy_impl(L);
 }
 
 static int preq_impl(lua_State* L, lua_State* hl)
@@ -637,21 +631,12 @@ static int preq_impl(lua_State* L, lua_State* hl)
 }
 static int preq(lua_State* L, lua_State* hl)
 {
-    DWORD __exc = 0;
-    __try
-    {
-        return preq_impl(L, hl);
-    }
-    __except (__exc = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-    OutputDebugStringA(("[SEH CRASH] preq\n"));
-    luaL_error(L, ("[SEH] preq (0x%08X)"), __exc);
-    return 0;
+    return preq_impl(L, hl);
 }
 
 static int H_impl(lua_State* L)
 {
+    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     g_dispatches.fetch_add(1, std::memory_order_relaxed);
     if (!L->ci || !L->ci->func || L->ci->func->tt != LUA_TFUNCTION)
         return 0;
@@ -682,7 +667,7 @@ static int H_impl(lua_State* L)
     if (!alive(hp) || !alive(oc))
         return 0;
     TString* snc = L->namecall;
-    if (g_ph.count(L))
+    if (g_ph.count(L) || L->nCcalls >= 180)
     {
         int n = lua_gettop(L);
         lua_rawcheckstack(L, n + 1);
@@ -690,6 +675,8 @@ static int H_impl(lua_State* L)
         setclvalue(L, L->top++, oc);
         lua_insert(L, 1);
         lua_call(L, n, LUA_MULTRET);
+        if (L->status == LUA_YIELD || L->status == LUA_BREAK || L->status == SCHEDULED_REENTRY)
+            return -1;
         return lua_gettop(L);
     }
     lua_rawcheckstack(L, 2);
@@ -730,9 +717,42 @@ static int H_impl(lua_State* L)
     lua_rawcheckstack(hl, na + 2);
     opush(hl, hp);
     lua_xmove(L, hl, na);
-    hl->baseCcalls++;
-    int st = lua_resume(hl, nullptr, na);
-    hl->baseCcalls--;
+    int st = 0;
+    try
+    {
+        hl->baseCcalls++;
+        st = lua_resume(hl, nullptr, na);
+        hl->baseCcalls--;
+    }
+    catch (...)
+    {
+        hl->baseCcalls--;
+        // The hook thread threw the client's own exception type. Keep the
+        // original message if it made it onto the thread stack.
+        std::string emsg = "oth: hook error";
+        if (lua_gettop(hl) > 0)
+        {
+            const char* s = lua_tostring(hl, -1);
+            if (s && *s)
+                emsg = s;
+        }
+        hlGuard.active = false;
+        hlclean(L, hl);
+        lua_rawcheckstack(L, 3);
+        lua_getglobal(L, "error");
+        if (lua_isfunction(L, -1))
+        {
+            lua_pushstring(L, emsg.c_str());
+            lua_call(L, 1, 0);
+        }
+        else
+        {
+            lua_pop(L, 1);
+            lua_pushstring(L, emsg.c_str());
+            lua_error(L);
+        }
+        return 0;
+    }
     if (hl->ci && hl->ci->top < hl->top)
         hl->ci->top = hl->top;
     while (st == LUA_YIELD && g_rq.count(hl))
@@ -757,7 +777,6 @@ static int H_impl(lua_State* L)
         return 0;
     }
     hlGuard.active = false;
-    hlclean(L, hl);
     if (st != LUA_OK && st != -1)
     {
         int ne = lua_gettop(hl);
@@ -768,6 +787,7 @@ static int H_impl(lua_State* L)
         }
         else
             lua_pushstring(L, ("oth: err"));
+        hlclean(L, hl);
         lua_error(L);
         return 0;
     }
@@ -777,26 +797,42 @@ static int H_impl(lua_State* L)
         lua_rawcheckstack(L, nr);
         lua_xmove(hl, L, nr);
     }
+    hlclean(L, hl);
     expandstacklimit(L, L->top);
     return nr;
 }
 static int H(lua_State* L)
 {
-    DWORD __exc = 0;
-    __try
+    try
     {
         return H_impl(L);
     }
-    __except (__exc = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)
+    catch (...)
     {
+        // The hook thread threw the client's own exception type. Re-raise it
+        // through the client's Lua error function so its pcall handler, not
+        // ours, unwinds the call.
+        LOGF("Oth", "H caught exception");
+        lua_rawcheckstack(L, 3);
+        lua_getglobal(L, "error");
+        if (lua_isfunction(L, -1))
+        {
+            lua_pushstring(L, "oth: hook error");
+            lua_call(L, 1, 0);
+        }
+        else
+        {
+            lua_pop(L, 1);
+            lua_pushstring(L, "oth: hook error");
+            lua_error(L);
+        }
+        return 0;
     }
-    LOGF("Oth", "[SEH CRASH] H 0x%08X", __exc);
-    luaL_error(L, "[SEH] H (0x%08X)", __exc);
-    return 0;
 }
 
 static int HC_impl(lua_State* L, int status)
 {
+    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     if (g_hp.count(L))
         return lua_gettop(L);
     auto pi = g_ph.find(L);
@@ -904,17 +940,7 @@ static int HC_impl(lua_State* L, int status)
 }
 static int HC(lua_State* L, int status)
 {
-    DWORD __exc = 0;
-    __try
-    {
-        return HC_impl(L, status);
-    }
-    __except (__exc = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-    OutputDebugStringA(("[SEH CRASH] HC\n"));
-    luaL_error(L, ("[SEH] HC (0x%08X)"), __exc);
-    return 0;
+    return HC_impl(L, status);
 }
 
 int api_hook(lua_State* L)
@@ -1649,6 +1675,7 @@ int api_stats(lua_State* L)
 
 void register_lib(lua_State* L)
 {
+    const int entryTop = lua_gettop(L);
     lua_newtable(L);
     Environment->make_table_function(L, ("hook"), api_hook, Oth::funcnameinc++);
     Environment->make_table_function(L, ("unhook"), api_unhook, Oth::funcnameinc++);
@@ -1686,6 +1713,7 @@ void register_lib(lua_State* L)
     lua_pushcclosurek(L, tc, ("trampolinecall"), 0, tc_cont);
     Environment->TrackClosure(clvalue(index2addr(L, -1)));
     lua_setglobal(L, ("trampolinecall"));
+    lua_settop(L, entryTop);
 }
 
 void ResetLibrary()

@@ -1464,14 +1464,13 @@ int isscriptable(lua_State* L)
         lua_pushboolean(L, true);
         return 1;
     }
-
     uintptr_t resolvedInstance = 0, prop = 0;
     if (!resolve_property(L, resolvedInstance, prop) || !prop)
     {
-        // Volt: an invalid property name raises an error. false still means the
-        // property exists on this class but is hidden.
-        luaL_argerror(L, 2, ("invalid property"));
-        return 0;
+        // Unknown property: report false instead of raising. A C++ exception
+        // thrown from our VM is not caught by the client's pcall and crashes.
+        lua_pushboolean(L, false);
+        return 1;
     }
 
     lua_pushboolean(L, read_scriptable_flag(prop) ? 1 : 0);

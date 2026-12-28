@@ -453,6 +453,7 @@ void ResetLibraryState(lua_State* L)
 
 void register_lib(lua_State* L)
 {
+    const int entryTop = lua_gettop(L);
     ResetLibraryState(L);
     g_lua = L;
     const bool enabled = FeatureGates::NetEnabled();
@@ -503,6 +504,7 @@ void register_lib(lua_State* L)
     lua_setfield(L, -2, "__index");
     lua_setmetatable(L, netIdx);
     lua_setglobal(L, "net");
+    lua_settop(L, entryTop);
 }
 
 } // namespace Net

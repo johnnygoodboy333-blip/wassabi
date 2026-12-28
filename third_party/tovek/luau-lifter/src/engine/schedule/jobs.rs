@@ -2,11 +2,10 @@
 //! closure expansion. A shared child is charged once per occurrence.
 //! Persist the parsed program until its owner runs, never parse it twice.
 
-use super::{BatchLimits, Mutex, files};
+use super::{BatchLimits, Mutex, files, locked};
 use crate::{
     DecompileFailure,
-    engine::{Request, budget::Expansion, driver, input::Input, isolated},
-    prof, profile,
+    engine::{Request, budget::Expansion, request, input::Input, isolated},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -37,40 +36,34 @@ struct Ready<'a> {
     input: Result<Input<'a>, DecompileFailure>,
 }
 
-// Reservation units, not an RSS guarantee. Include the retained encoding,
-// an allowance for decoded metadata, per-word structures and per-function
-// state. Output strings, allocator page reuse and host stacks are external.
+// Reservation units, not an RSS guarantee: what the largest real scripts added
+// to the working set of a process of their own, about 5 bytes for each of the
+// encoding, 205 for a word and 5 KB for a function. Output strings, allocator
+// page reuse and host stacks are external.
 fn reservation(bytes: usize, expansion: Expansion) -> usize {
     bytes
-        .saturating_mul(4)
-        .saturating_add(expansion.words.saturating_mul(1024))
-        .saturating_add(expansion.instances.saturating_mul(8 << 10))
+        .saturating_mul(5)
+        .saturating_add(expansion.words.saturating_mul(256))
+        .saturating_add(expansion.instances.saturating_mul(6 << 10))
         .saturating_add(64 << 10)
 }
 
 impl<'a> Ready<'a> {
     fn read(request: Request<'a>, limits: BatchLimits) -> Self {
-        let input = isolated(|| {
-            let _total = prof::Timer::new(&prof::TOTAL);
-            let _timer = prof::Timer::new(&prof::DESER_LIFT);
-            let _context =
-                ast::telemetry::enter(profile::context(request.script_name, request.bytecode));
-            let _span = ast::telemetry::Span::new("BATCH_DECODE");
-            Input::read(request.bytecode, request.encode_key, limits.request)
-        });
+        let input = isolated(|| Input::read(request.bytecode, request.encode_key, limits.request));
         Self { request, input }
     }
 
     fn weight(&self) -> usize {
         let expansion = match &self.input {
-            Ok(Input::Program(program)) => program.expansion(),
+            Ok(Input::Program(program)) => program.facts.expansion,
             _ => Expansion::default(),
         };
         reservation(self.request.bytecode.len(), expansion)
     }
 
     fn run(self, limits: BatchLimits) -> Output {
-        isolated(|| driver::run(self.request, limits.request, None, Some(self.input)))
+        isolated(|| request::run(self.request, limits.request, None, Some(self.input)))
             .map(|result| result.source)
             .map_err(|error| error.message)
     }
@@ -129,13 +122,13 @@ pub(crate) fn requests<'a>(
             let job = Ready::read(request(start + index), limits);
             let size = job.weight();
             let Some(_hold) = Reservation::claim(&active, size, limits.parallel_work_bytes) else {
-                deferred.lock().push((index, size, Mutex::new(Some(job))));
+                locked(&deferred).push((index, size, Mutex::new(Some(job))));
                 return None;
             };
             Some(job.run(limits))
         });
         debug_assert_eq!(active.into_inner(), 0);
-        let mut deferred = deferred.into_inner();
+        let mut deferred = std::mem::take(&mut *locked(&deferred));
         if !deferred.is_empty() {
             deferred.sort_unstable_by_key(|(index, _, _)| *index);
             let costs = deferred
@@ -143,9 +136,7 @@ pub(crate) fn requests<'a>(
                 .map(|(_, size, _)| *size)
                 .collect::<Vec<_>>();
             let results = files(&costs, limits.parallel_work_bytes, |i| {
-                let job = deferred[i]
-                    .2
-                    .lock()
+                let job = locked(&deferred[i].2)
                     .take()
                     .expect("one owner per validated request");
                 job.run(limits)

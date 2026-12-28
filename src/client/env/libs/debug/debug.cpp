@@ -1684,9 +1684,12 @@ void debug_library::initialize(lua_State* L)
     Environment->make_table_function(L, ("setupvalue"), Debug::debug_setupvalue, Debug::funcnameinc++);
     Environment->make_table_function(L, ("getregistry"), Debug::debug_getregistry, Debug::funcnameinc++);
     Environment->make_table_function(L, ("getsafeenv"), Debug::debug_getsafeenv, Debug::funcnameinc++);
+    Environment->make_table_function(L, ("issafeenv"), Debug::debug_getsafeenv, Debug::funcnameinc++);
     Environment->make_table_function(L, ("isuntouched"), Debug::debug_getsafeenv, Debug::funcnameinc++);
+    Environment->make_global(L, ("isuntouched"), Debug::debug_getsafeenv, Debug::funcnameinc++);
     Environment->make_table_function(L, ("setsafeenv"), Debug::debug_setsafeenv, Debug::funcnameinc++);
     Environment->make_table_function(L, ("setuntouched"), Debug::debug_setsafeenv, Debug::funcnameinc++);
+    Environment->make_global(L, ("setuntouched"), Debug::debug_setsafeenv, Debug::funcnameinc++);
     Environment->make_table_function(L, ("setname"), Closures::setname, Debug::funcnameinc++);
     Environment->make_table_function(L, ("setinfo"), Debug::debug_setinfo, Debug::funcnameinc++);
     Environment->make_table_function(L, ("validlevel"), Debug::debug_validlevel, Debug::funcnameinc++);

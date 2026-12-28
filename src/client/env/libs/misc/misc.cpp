@@ -138,6 +138,127 @@ int getexecutorname(lua_State* L)
     lua_pushstring(L, ModuleInfo::ExecutorName);
     return 1;
 }
+int getattributes(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    lua_pushvalue(L, 1);
+    lua_getfield(L, -1, "GetAttributes");
+    lua_remove(L, -2);
+    if (!lua_isfunction(L, -1))
+    {
+        lua_settop(L, 0);
+        lua_newtable(L);
+        return 1;
+    }
+    lua_pushvalue(L, 1);
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK || !lua_istable(L, -1))
+    {
+        lua_settop(L, 0);
+        lua_newtable(L);
+    }
+    return 1;
+}
+int getrenderpropvalue(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    luaL_checkany(L, 2);
+    lua_pushvalue(L, 2);
+    lua_gettable(L, 1);
+    return 1;
+}
+
+static HWND orion_target_window()
+{
+    HWND h = FindWindowA(nullptr, ("Roblox"));
+    if (!h)
+        h = FindWindowA(nullptr, ("RobloxPlayerBeta"));
+    if (!h)
+        h = GetForegroundWindow();
+    return h;
+}
+int getwindowtitle(lua_State* L)
+{
+    char buf[256]{};
+    HWND h = orion_target_window();
+    if (h)
+        GetWindowTextA(h, buf, 255);
+    lua_pushstring(L, buf);
+    return 1;
+}
+int setwindowtitle(lua_State* L)
+{
+    const char* s = luaL_checkstring(L, 1);
+    HWND h = orion_target_window();
+    if (h)
+        SetWindowTextA(h, s);
+    return 0;
+}
+int setwindowicon(lua_State* L)
+{
+    const char* path = luaL_optstring(L, 1, "");
+    HWND h = orion_target_window();
+    if (!h)
+        return 0;
+    HICON icon = (HICON)LoadImageA(nullptr, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+    if (icon)
+        SendMessageA(h, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+    return 0;
+}
+int getmousestate(lua_State* L)
+{
+    POINT p{};
+    GetCursorPos(&p);
+    lua_pushnumber(L, (double)p.x);
+    lua_pushnumber(L, (double)p.y);
+    return 2;
+}
+int setmousestate(lua_State* L)
+{
+    const int x = (int)luaL_checknumber(L, 1);
+    const int y = (int)luaL_checknumber(L, 2);
+    SetCursorPos(x, y);
+    return 0;
+}
+int iskeydown(lua_State* L)
+{
+    const int key = (int)luaL_checknumber(L, 1);
+    lua_pushboolean(L, (GetAsyncKeyState(key) & 0x8000) != 0);
+    return 1;
+}
+int iskeytoggled(lua_State* L)
+{
+    const int key = (int)luaL_checknumber(L, 1);
+    lua_pushboolean(L, (GetAsyncKeyState(key) & 1) != 0);
+    return 1;
+}
+int getcurrentline(lua_State* L)
+{
+    lua_Debug ar{};
+    const int level = (int)luaL_optinteger(L, 1, 2);
+    if (lua_getinfo(L, level, "l", &ar))
+        lua_pushinteger(L, ar.currentline);
+    else
+        lua_pushinteger(L, -1);
+    return 1;
+}
+int getuserdatatag(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    lua_pushinteger(L, lua_userdatatag(L, 1));
+    return 1;
+}
+int getresumethread(lua_State* L)
+{
+    lua_pushthread(L);
+    return 1;
+}
+
+int getfingerprint(lua_State* L)
+{
+    const std::string id = std::string(ModuleInfo::ExecutorName) + "/" + BuildIdentity::VersionWithBuild();
+    lua_pushlstring(L, id.data(), id.size());
+    return 1;
+}
 int GetObjects(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
@@ -3109,6 +3230,19 @@ void register_lib(lua_State* L)
     lua_setfield(L, -2, ("new"));
     lua_setglobal(L, ("DecompilerFormatter"));
     Environment->make_global(L, ("identifyexecutor"), identifyexecutor, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getfingerprint"), getfingerprint, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getattributes"), getattributes, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getrenderpropvalue"), getrenderpropvalue, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getwindowtitle"), getwindowtitle, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("setwindowtitle"), setwindowtitle, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("setwindowicon"), setwindowicon, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getmousestate"), getmousestate, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("setmousestate"), setmousestate, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("iskeydown"), iskeydown, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("iskeytoggled"), iskeytoggled, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getcurrentline"), getcurrentline, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getuserdatatag"), getuserdatatag, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getresumethread"), getresumethread, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorname"), getexecutorname, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorversion"), getexecutorversion, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getbuildinfo"), getbuildinfo, Miscellaneous::funcnameinc++);

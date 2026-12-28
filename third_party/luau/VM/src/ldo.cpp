@@ -155,6 +155,21 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
             status = LUA_ERRMEM;
         }
     }
+    catch (...)
+    {
+        // The client's own Luau runtime raises a non-std exception type when a
+        // game C function errors. Without this the exception escapes our pcall
+        // and takes the whole process down.
+        try
+        {
+            luaG_pusherror(L, "error");
+            status = LUA_ERRRUN;
+        }
+        catch (...)
+        {
+            status = LUA_ERRMEM;
+        }
+    }
 
     return status;
 }

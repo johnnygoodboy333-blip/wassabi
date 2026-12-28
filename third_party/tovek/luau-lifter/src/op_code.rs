@@ -1,7 +1,5 @@
-use num_enum::TryFromPrimitive;
-
 #[repr(u8)]
-#[derive(Debug, TryFromPrimitive, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Copy, Clone)]
 #[allow(non_camel_case_types)]
 pub enum OpCode {
     // NOP: noop
@@ -382,12 +380,11 @@ pub enum OpCode {
     // Must be followed by CALL or CALLFB. AUX low 16 bits = method-name constant index.
     LOP_NAMECALLUDATA,
 
-    // NEWCLASSMEMBER: register a method/member on a class object (Luau Classes, experimental;
-    // added in bytecode v10). The compiler does not emit this in normal output.
-    // A: target register holding the class
-    // B: reserved
-    // C: initial value of the member (currently a function)
-    // AUX: member-name constant string index (full aux, VM_KV not KV16)
+    // NEWCLASSMEMBER: register a method on a class object (added in bytecode v10).
+    // A: source register holding the class
+    // B: 1 if the method is private, else 0
+    // C: the method, a function
+    // AUX: name of the method as a constant string; of a private one its number
     LOP_NEWCLASSMEMBER,
 
     // CALLFB: call a function while collecting runtime stats in a feedback slot (added in
@@ -414,22 +411,83 @@ pub enum OpCode {
     // C: jump offset to get to following CALL
     LOP_FASTPCALL,
 
+    // From here on: classes, bytecode version 100.
+
+    // NEWCLASS: make a class
+    // A: target register
+    // B: register of the superclass, or 0xFF
+    // C: 1 if other classes may extend it, else 0
+    // AUX: constant table index of the class shape
+    LOP_NEWCLASS,
+
+    // CONSTRUCT: like DUPTABLE for the argument of `class { ... }`, but if B holds a class
+    // without a constructor of its own that has all of these fields, the object at once
+    // A: target register
+    // B: register of what is called
+    // AUX: feedback slot that names the template; the constant itself once the reader is done
+    LOP_CONSTRUCT,
+
+    // FINCONSTRUCT: stands before the CALL of `f { ... }` and skips it if CONSTRUCT made the object
+    // A: register of the argument
+    // C: jump offset to get to the CALL
+    LOP_FINCONSTRUCT,
+
+    // GETPRIVATEFIELD: read a private field or method of an object or class
+    // A: target register
+    // B: object, or class
+    // C: upvalue that holds the class whose member it is
+    // AUX: number of the member in the low 8 bits, then a bit for a method and one for
+    //      `object:_method(...)`, which puts the object into A + 1
+    LOP_GETPRIVATEFIELD,
+
+    // SETPRIVATEFIELD: store a private field of an object
+    // A: source register
+    // B, C, AUX: as GETPRIVATEFIELD, always a field
+    LOP_SETPRIVATEFIELD,
+
     // Enum entry for number of opcodes, not a valid opcode by itself!
     LOP__COUNT,
 }
 
-// Compile-time guard: the six opcodes above must be tail-inserted so that ordinals
-// 0..=82 are unchanged (any mid-insert would corrupt decoding of every prior version).
+// Compile-time guard: new opcodes go to the end, so that the numbers of the others
+// are unchanged (any mid-insert would corrupt decoding of every prior version).
 const _: () = assert!(
     OpCode::LOP_IDIVK as u8 == 82
         && OpCode::LOP_GETUDATAKS as u8 == 83
         && OpCode::LOP_CMPPROTO as u8 == 88
         && OpCode::LOP_FASTPCALL as u8 == 89
-        && OpCode::LOP__COUNT as u8 == 90
+        && OpCode::LOP_NEWCLASS as u8 == 90
+        && OpCode::LOP__COUNT as u8 == 95
 );
 
+/// Every operation, by its number.
+pub(crate) const ALL: [OpCode; OpCode::LOP__COUNT as usize] = {
+    use OpCode::*;
+    let all = [
+        LOP_NOP, LOP_BREAK, LOP_LOADNIL, LOP_LOADB, LOP_LOADN, LOP_LOADK, LOP_MOVE, LOP_GETGLOBAL, LOP_SETGLOBAL,
+        LOP_GETUPVAL, LOP_SETUPVAL, LOP_CLOSEUPVALS, LOP_GETIMPORT, LOP_GETTABLE, LOP_SETTABLE, LOP_GETTABLEKS,
+        LOP_SETTABLEKS, LOP_GETTABLEN, LOP_SETTABLEN, LOP_NEWCLOSURE, LOP_NAMECALL, LOP_CALL, LOP_RETURN, LOP_JUMP,
+        LOP_JUMPBACK, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOTEQ,
+        LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_ADDK, LOP_SUBK,
+        LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_AND, LOP_OR, LOP_ANDK, LOP_ORK, LOP_CONCAT, LOP_NOT, LOP_MINUS,
+        LOP_LENGTH, LOP_NEWTABLE, LOP_DUPTABLE, LOP_SETLIST, LOP_FORNPREP, LOP_FORNLOOP, LOP_FORGLOOP,
+        LOP_FORGPREP_INEXT, LOP_FASTCALL3, LOP_FORGPREP_NEXT, LOP_NATIVECALL, LOP_GETVARARGS, LOP_DUPCLOSURE,
+        LOP_PREPVARARGS, LOP_LOADKX, LOP_JUMPX, LOP_FASTCALL, LOP_COVERAGE, LOP_CAPTURE, LOP_SUBRK, LOP_DIVRK,
+        LOP_FASTCALL1, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FORGPREP, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN,
+        LOP_JUMPXEQKS, LOP_IDIV, LOP_IDIVK, LOP_GETUDATAKS, LOP_SETUDATAKS, LOP_NAMECALLUDATA, LOP_NEWCLASSMEMBER,
+        LOP_CALLFB, LOP_CMPPROTO, LOP_FASTPCALL, LOP_NEWCLASS, LOP_CONSTRUCT, LOP_FINCONSTRUCT, LOP_GETPRIVATEFIELD,
+        LOP_SETPRIVATEFIELD,
+    ];
+    let mut at = 0;
+    while at < all.len() {
+        assert!(all[at] as usize == at);
+        at += 1;
+    }
+    all
+};
+
 /// The operations whose next word belongs to them, one bit each.
-const AUX: u128 = {
+pub(crate) const AUX: u128 = {
     use OpCode::*;
     let with = [
         LOP_GETGLOBAL, LOP_SETGLOBAL, LOP_GETIMPORT, LOP_GETTABLEKS, LOP_SETTABLEKS,
@@ -437,7 +495,8 @@ const AUX: u128 = {
         LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_NEWTABLE, LOP_SETLIST, LOP_FORGLOOP,
         LOP_LOADKX, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FASTCALL3, LOP_JUMPXEQKNIL,
         LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_GETUDATAKS, LOP_SETUDATAKS,
-        LOP_NAMECALLUDATA, LOP_NEWCLASSMEMBER, LOP_CALLFB, LOP_CMPPROTO,
+        LOP_NAMECALLUDATA, LOP_NEWCLASSMEMBER, LOP_CALLFB, LOP_CMPPROTO, LOP_NEWCLASS, LOP_CONSTRUCT,
+        LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD,
     ];
     let (mut bits, mut at) = (0, 0);
     while at < with.len() {
@@ -449,7 +508,7 @@ const AUX: u128 = {
 
 impl OpCode {
     #[inline]
-    pub(crate) fn has_aux(self) -> bool {
+    pub(crate) const fn has_aux(self) -> bool {
         AUX >> self as u8 & 1 != 0
     }
 }
