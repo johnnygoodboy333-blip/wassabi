@@ -34,6 +34,7 @@
 // Splash sound: SherSploitt WAV baked into the binary (see splash_audio.hpp).
 #include "splash_audio.hpp"
 
+#include <mmsystem.h>
 #include <mfapi.h>
 #include <mfplay.h>
 #include <objbase.h>
