@@ -1597,10 +1597,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
                 // root windows with their own draw lists; while the panel is fading they must fade
                 // with it instead of staying solid and vanishing in one frame. Once the panel is
                 // fully closed they are left alone, because Lua/tool windows own popups of their own.
-                const bool panel_popup = std::strncmp(owner, "##Popup_", 8) == 0 ||
-                                         std::strncmp(owner, "##Combo_", 8) == 0 ||
-                                         std::strncmp(owner, "##Menu_", 7) == 0 ||
-                                         std::strncmp(owner, "##Tooltip_", 10) == 0;
+                const bool panel_popup =
+                    std::strncmp(owner, "##Popup_", 8) == 0 || std::strncmp(owner, "##Combo_", 8) == 0 ||
+                    std::strncmp(owner, "##Menu_", 7) == 0 || std::strncmp(owner, "##Tooltip_", 10) == 0;
                 if (!panel_popup || clamped <= 0.0f)
                     continue;
             }
