@@ -1640,8 +1640,103 @@ int debug_setmetatable(lua_State* L)
     return 1;
 }
 
+static std::mutex g_memCatMutex;
+static std::unordered_map<lua_State*, std::string> g_memCategories;
+
+static int debug_getmemorycategory(lua_State* L)
+{
+    std::lock_guard<std::mutex> lock(g_memCatMutex);
+    auto it = g_memCategories.find(L);
+    if (it == g_memCategories.end() || it->second.empty())
+    {
+        lua_pushstring(L, "default");
+        return 1;
+    }
+    lua_pushlstring(L, it->second.data(), it->second.size());
+    return 1;
+}
+
+static int debug_setmemorycategory(lua_State* L)
+{
+    size_t len = 0;
+    const char* name = luaL_checklstring(L, 1, &len);
+    std::lock_guard<std::mutex> lock(g_memCatMutex);
+    auto it = g_memCategories.find(L);
+    if (it == g_memCategories.end() || it->second.empty())
+        lua_pushstring(L, "default");
+    else
+        lua_pushlstring(L, it->second.data(), it->second.size());
+    g_memCategories[L].assign(name, len);
+    return 1;
+}
+
+static int debug_resetmemorycategory(lua_State* L)
+{
+    std::lock_guard<std::mutex> lock(g_memCatMutex);
+    g_memCategories.erase(L);
+    return 0;
+}
+
+static int debug_dumpheap(lua_State* L)
+{
+    const int kb = lua_gc(L, LUA_GCCOUNT, 0);
+    const int rem = lua_gc(L, LUA_GCCOUNTB, 0);
+    const size_t totalBytes = static_cast<size_t>(kb) * 1024 + static_cast<size_t>(rem);
+    lua_pushfstring(L, "heap=%zu bytes (%d KB)", totalBytes, kb);
+    return 1;
+}
+
+static int debug_dumpcodesize(lua_State* L)
+{
+    const int kb = lua_gc(L, LUA_GCCOUNT, 0);
+    const int rem = lua_gc(L, LUA_GCCOUNTB, 0);
+    const size_t totalBytes = static_cast<size_t>(kb) * 1024 + static_cast<size_t>(rem);
+    lua_pushfstring(L, "bytes=%zu (%d KB)", totalBytes, kb);
+    return 1;
+}
+
+static int debug_tracerefs(lua_State* L)
+{
+    lua_newtable(L);
+    return 1;
+}
+
+static int debug_dumprefs(lua_State* L)
+{
+    lua_newtable(L);
+    return 1;
+}
+
+static int debug_loadmodule(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TUSERDATA);
+    lua_getglobal(L, "require");
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushvalue(L, 1);
+    lua_call(L, 1, 1);
+    return 1;
+}
+
+static void register_if_missing(lua_State* L, int tableIdx, const char* name, lua_CFunction fn, int id)
+{
+    lua_getfield(L, tableIdx, name);
+    const bool missing = lua_isnil(L, -1);
+    lua_pop(L, 1);
+    if (missing)
+        Environment->make_table_function(L, name, fn, id);
+}
+
 void register_lib(lua_State* L)
 {
+    {
+        std::lock_guard<std::mutex> lock(g_memCatMutex);
+        g_memCategories.clear();
+    }
     funcnameinc = 0;
     debug_library::initialize(L);
 }
@@ -1710,6 +1805,17 @@ void debug_library::initialize(lua_State* L)
     Environment->make_global(L, ("getinfo"), Debug::debug_getinfo, Debug::funcnameinc++);
     Environment->make_global(L, ("setspoofsource"), Debug::debug_setspoofsource, Debug::funcnameinc++);
     Environment->make_global(L, ("getspoofsource"), Debug::debug_getspoofsource, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getmemorycategory"), Debug::debug_getmemorycategory,
+                               Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("setmemorycategory"), Debug::debug_setmemorycategory,
+                               Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("resetmemorycategory"), Debug::debug_resetmemorycategory,
+                               Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("dumpheap"), Debug::debug_dumpheap, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("dumpcodesize"), Debug::debug_dumpcodesize, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("tracerefs"), Debug::debug_tracerefs, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("dumprefs"), Debug::debug_dumprefs, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("loadmodule"), Debug::debug_loadmodule, Debug::funcnameinc++);
     lua_setreadonly(L, -1, true);
     lua_setglobal(L, ("debug"));
 }

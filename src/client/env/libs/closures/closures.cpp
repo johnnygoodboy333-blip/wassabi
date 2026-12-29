@@ -246,6 +246,9 @@ void register_lib(lua_State* L)
     Environment->make_global(L, "restorefunction", Closures::restorefunction, funcnameinc++);
     Environment->make_global(L, "restorefunc", Closures::restorefunction, funcnameinc++);
     Environment->make_global(L, "isfunctionhooked", Closures::isfunctionhooked, funcnameinc++);
+    Environment->make_global(L, "isfunctionprotected", Closures::isfunctionprotected, funcnameinc++);
+    Environment->make_global(L, "is_function_protected", Closures::isfunctionprotected, funcnameinc++);
+    Environment->make_global(L, "isprotectedfunction", Closures::isfunctionprotected, funcnameinc++);
     Environment->make_global(L, "hookproto", Closures::hookproto, funcnameinc++);
     Environment->make_global(L, "restoreproto", Closures::restoreproto, funcnameinc++);
     Environment->make_global(L, "isprotohooked", Closures::isprotohooked, funcnameinc++);

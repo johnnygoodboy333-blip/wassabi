@@ -2288,8 +2288,10 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                 lua_pushvalue(L, -2);
                 for (int i = 2; i <= argCount; i++)
                     lua_pushvalue(L, i);
-                lua_pcall(L, argCount, 0, 0);
-                fired++;
+                if (lua_pcall(L, argCount, 0, 0) != LUA_OK)
+                    lua_pop(L, 1);
+                else
+                    fired++;
             }
             else
             {
@@ -2304,6 +2306,7 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                 lua_State* co = lua_tothread(L, -1);
                 if (co && co != L && lua_status(co) == LUA_YIELD)
                 {
+                    lua_rawcheckstack(co, argCount);
                     for (int i = 2; i <= argCount; i++)
                     {
                         lua_pushvalue(L, i);

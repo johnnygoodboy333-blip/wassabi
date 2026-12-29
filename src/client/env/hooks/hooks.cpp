@@ -614,16 +614,13 @@ bool IsBlockedFunction(std::string_view name)
     return g_disabled_funcs.find(key) == g_disabled_funcs.end();
 }
 
-static bool IsBlockedFunctionFor(lua_State* L, int targetIdx, std::string_view name)
+static bool IsBlockedFunctionForLower(lua_State* L, int targetIdx, std::string_view name, std::string_view lowerKey)
 {
-    char lowerBuffer[128];
-    std::string overflow;
-    const std::string_view key = AsciiLowerInto(name, lowerBuffer, sizeof(lowerBuffer), overflow);
-    if (blocked_funcs.find(key) == blocked_funcs.end())
+    if (blocked_funcs.find(lowerKey) == blocked_funcs.end())
         return false;
     {
         std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
-        if (g_disabled_funcs.find(key) != g_disabled_funcs.end())
+        if (g_disabled_funcs.find(lowerKey) != g_disabled_funcs.end())
             return false;
     }
     std::string className;
@@ -632,28 +629,44 @@ static bool IsBlockedFunctionFor(lua_State* L, int targetIdx, std::string_view n
     return SmartBlock::IsMatch(name, className);
 }
 
+static bool IsBlockedFunctionFor(lua_State* L, int targetIdx, std::string_view name)
+{
+    char lowerBuffer[128];
+    std::string overflow;
+    const std::string_view key = AsciiLowerInto(name, lowerBuffer, sizeof(lowerBuffer), overflow);
+    return IsBlockedFunctionForLower(L, targetIdx, name, key);
+}
+
+static bool IsBlockedServiceLower(std::string_view lowerKey)
+{
+    if (blocked_services.empty())
+        return false;
+    if (blocked_services.find(lowerKey) == blocked_services.end())
+        return false;
+    std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
+    return g_disabled_services.find(lowerKey) == g_disabled_services.end();
+}
+
 bool IsBlockedService(std::string_view name)
 {
     if (blocked_services.empty())
         return false;
-    const std::string key = AsciiLowerCopy(name);
-    if (blocked_services.find(key) == blocked_services.end())
-        return false;
-    std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
-    return g_disabled_services.find(key) == g_disabled_services.end();
+    char lowerBuffer[128];
+    std::string overflow;
+    const std::string_view key = AsciiLowerInto(name, lowerBuffer, sizeof(lowerBuffer), overflow);
+    return IsBlockedServiceLower(key);
 }
 
-// The block list applies to every Lua state, not only executor threads: a
-// hookfunction wrapper runs inside a game callback on the game state, so a
-// check gated on is_executor_state() can be bypassed by dispatching the call
-// from a hooked game callback. Throws a Lua error when the key is blocked.
 void EnforceBlockList(lua_State* L, int targetIdx, std::string_view key)
 {
     if (key.empty() || !L)
         return;
-    if (IsBlockedFunctionFor(L, targetIdx, key))
+    char lowerBuffer[128];
+    std::string overflow;
+    const std::string_view lowerKey = AsciiLowerInto(key, lowerBuffer, sizeof(lowerBuffer), overflow);
+    if (IsBlockedFunctionForLower(L, targetIdx, key, lowerKey))
         luaL_error(L, "attempt to access blocked function '%.*s'", static_cast<int>(key.size()), key.data());
-    if (IsBlockedService(key))
+    if (IsBlockedServiceLower(lowerKey))
         luaL_error(L, "attempt to access blocked service '%.*s'", static_cast<int>(key.size()), key.data());
 }
 } // namespace
@@ -1329,7 +1342,7 @@ int index_hook(lua_State* L)
                 lua_pushnil(L);
                 return 1;
             }
-            if (lua_isstring(L, 2) && lua_isfunction(L, -1))
+            if (lua_isfunction(L, -1) && lua_isstring(L, 2))
             {
                 const char* keyStr = lua_tostring(L, 2);
                 if (keyStr && std::strcmp(keyStr, ("PreloadAsync")) == 0)
@@ -1493,7 +1506,8 @@ int namecall_hook(lua_State* L)
         Signals::ForgetRenderStepBindingByArg(L);
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
     }
-    if ((key == "FireServer" || key == "InvokeServer" || key == "Fire" || key == "Invoke" || key == "fireServer" ||
+    if (RemoteSpy::IsEnabled() &&
+        (key == "FireServer" || key == "InvokeServer" || key == "Fire" || key == "Invoke" || key == "fireServer" ||
          key == "invokeServer" || key == "fire" || key == "invoke") &&
         lua_isuserdata(L, 1) && SafeHandleOutgoingCall(L, 1, key, 2, entryNargs))
         return 0;

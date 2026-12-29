@@ -180,7 +180,7 @@ template <typename T> struct VMValue4
 #define PROTO_USERDATA_ENC VMValue2
 #define UDATA_META_ENC VMValue1
 #define CLOSURE_DEBUGNAME_ENC VMValue0
-#define CLOSURE_CONT_ENC VMValue0
+#define CLOSURE_CONT_ENC VMValue2
 #define TSTRING_HASH_ENC VMValue1
 #define LSTATE_STACKSIZE_ENC VMValue3
 #define PROTO_P_ENC VMValue0
@@ -291,7 +291,8 @@ constexpr uintptr_t slot_wrapper_self = 0x38;
 namespace slot_wrapper
 {
 constexpr uintptr_t thread = ClientOffsets::Slot_wrapper::thread;
-constexpr uintptr_t function_id = ClientOffsets::Signal::SignalSlot::Refs::functionRefId;
+constexpr uintptr_t function_id = ClientOffsets::Signal::SignalSlot::Refs::functionRefId; // 0x30 on 0.751.0.7511608
+constexpr uintptr_t function_id_fallback = 0x34;
 constexpr uintptr_t weak_object_ref_fallback = 0x90;
 constexpr uintptr_t weak_object_ref = ClientOffsets::Slot_wrapper::weak_object_ref;
 constexpr uintptr_t weak_object_ref_legacy = 0x68;

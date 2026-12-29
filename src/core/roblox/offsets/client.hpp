@@ -138,23 +138,23 @@ const uintptr_t Luau_Execute = REBASE(0x24F8270);
 const uintptr_t LuaO_NilObject = REBASE(0x6C1D328);
 const uintptr_t LuaH_DummyNode = REBASE(0x6C1D1E0);
 const uintptr_t LuaC_Step = REBASE(0x24E26D0);
-const uintptr_t GcStep = REBASE(0x24E2120);
-const uintptr_t Freeobj = REBASE(0x24E0A30);
+const uintptr_t GcStep = REBASE(0x24E2460);
+const uintptr_t Freeobj = REBASE(0x24E0D70);
 const uintptr_t Luau_Load = REBASE(0x24E5D10);
 } // namespace Luau
 
 const uintptr_t LuaD_throw = REBASE(0x24C7B60);
 const uintptr_t luaF_freeproto = REBASE(0x2553150);
-const uintptr_t luaF_newproto = REBASE(0x2551F40);
+const uintptr_t luaF_newproto = REBASE(0x2552280);
 const uintptr_t luaL_argerrorL = REBASE(0x24D03F0);
 const uintptr_t currfuncname = REBASE(0x24D0030);
 const uintptr_t luaG_runerrorL = REBASE(0x24E3E90);
-const uintptr_t luaO_pushvfstring = REBASE(0x25691E0);
-const uintptr_t luaD_rawrunprotected = REBASE(0x24C7830);
+const uintptr_t luaO_pushvfstring = REBASE(0x2569520);
+const uintptr_t luaD_rawrunprotected = REBASE(0x24C7B30);
 const uintptr_t luaA_toobject = REBASE(0x24C1990);
-const uintptr_t lua_pushvfstring = REBASE(0x24C2C60);
+const uintptr_t lua_pushvfstring = REBASE(0x24C2DC0);
 const uintptr_t pseudo2addr = REBASE(0x24C18C0);
-const uintptr_t lua_clock = REBASE(0x254D150);
+const uintptr_t lua_clock = REBASE(0x254D490);
 
 namespace LuaError
 {
@@ -162,17 +162,17 @@ const uintptr_t readonlyerror = REBASE(0x24E33C0);
 const uintptr_t methoderror = REBASE(0x24E3380);
 const uintptr_t indexerror = REBASE(0x24E3280);
 const uintptr_t ordererror = REBASE(0x24E3200);
-const uintptr_t forerrorL = REBASE(0x24E2D90);
+const uintptr_t forerrorL = REBASE(0x24E30D0);
 } // namespace LuaError
 
 const uintptr_t newpage = REBASE(0x254DD40);
-const uintptr_t newclasspage = REBASE(0x254E360);
-const uintptr_t freeclasspage = REBASE(0x254D820);
-const uintptr_t freeblock = REBASE(0x254D250);
-const uintptr_t luaM_free = REBASE(0x254D310);
-const uintptr_t luaM_freegco = REBASE(0x254D3C0);
+const uintptr_t newclasspage = REBASE(0x254E6A0);
+const uintptr_t freeclasspage = REBASE(0x254DB60);
+const uintptr_t freeblock = REBASE(0x254D590);
+const uintptr_t luaM_free = REBASE(0x254D650);
+const uintptr_t luaM_freegco = REBASE(0x254D700);
 const uintptr_t luaM_visitgco = REBASE(0x254D8F0);
-const uintptr_t luaM_toobig = REBASE(0x254D1F0);
+const uintptr_t luaM_toobig = REBASE(0x254D530);
 
 namespace Signal
 {
@@ -185,8 +185,10 @@ constexpr uintptr_t isOnce = 0xB5;
 constexpr uintptr_t onceFired = 0xB6;
 namespace Refs
 {
-constexpr uintptr_t luaThreadRefId = 0x30;
-constexpr uintptr_t functionRefId = 0x34;
+// 0.751.0.7511608: slot wrapper refs swapped vs 0.751.0.7511605
+// (function_id = 0x30, function_id_fallback = 0x34).
+constexpr uintptr_t functionRefId = 0x30;
+constexpr uintptr_t luaThreadRefId = 0x34;
 } // namespace Refs
 } // namespace SignalSlot
 
@@ -526,16 +528,16 @@ constexpr size_t MaxFlags = 65536;
 
 namespace Luau
 {
-const uintptr_t NewUserdataTagged = REBASE(0x24C5A70);
+const uintptr_t NewUserdataTagged = REBASE(0x24C5BD0);
 const uintptr_t Throw = REBASE(0x24C7B60);
 const uintptr_t CallInternal = REBASE(0x24C3D20);
 const uintptr_t CallYieldable = REBASE(0x24C7940);
 const uintptr_t Execute = REBASE(0x2505630);
 const uintptr_t ExecuteSingleStep = REBASE(0x24F8790);
-const uintptr_t GetTypeName = REBASE(0x24C2470);
-const uintptr_t GetObjectTypeName = REBASE(0x255CEB0);
+const uintptr_t GetTypeName = REBASE(0x24C25D0);
+const uintptr_t GetObjectTypeName = REBASE(0x255D1F0);
 const uintptr_t GetObjectTypeNameString = REBASE(0x255D060);
-const uintptr_t GetLine = REBASE(0x24E2A40);
+const uintptr_t GetLine = REBASE(0x24E2D80);
 } // namespace Luau
 const uintptr_t ConnectionDisconnect = REBASE(0x1FD87F0);
 

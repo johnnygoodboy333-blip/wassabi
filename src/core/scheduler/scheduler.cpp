@@ -1347,7 +1347,8 @@ static bool ExecuteGame()
 
 static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
 {
-    if (!Shared::OriginalStepFunction)
+    const Shared::JobStep_t origStep = Shared::OriginalStepFunction;
+    if (!origStep || origStep == &stepHook)
         return 0;
 
     g_StepThreadId.store(GetCurrentThreadId(), std::memory_order_release);
@@ -1356,12 +1357,11 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
 
     if (!Shared::JobStepLocked)
     {
-        // Arm the execute-fault shield only for the module's own game/script
-        // work, never for Roblox's unrelated thread-pool/timer callbacks.
         ScopedExecuteFaultSkip executeFaultSkip;
         g_StepPhase.store("wait_StepHookMutex", std::memory_order_release);
         std::lock_guard<std::mutex> stepLock(g_StepHookMutex);
-        if (!Shared::JobStepLocked)
+        const uintptr_t currentDm = task_scheduler::GetDataModel();
+        if (!Shared::JobStepLocked && currentDm && currentDm == Shared::LastDataModel && IsGameLoaded(currentDm))
         {
             if (!Shared::IsInitializedOnGame)
             {
@@ -1378,7 +1378,7 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
 
     g_StepPhase.store("OriginalStepFunction", std::memory_order_release);
     g_InStepHook.store(false, std::memory_order_release);
-    const uintptr_t res = Shared::OriginalStepFunction(Job, Stats);
+    const uintptr_t res = origStep(Job, Stats);
     g_LastStepTickMs.store(GetTickCount64(), std::memory_order_release);
     g_StepPhase.store("between_steps", std::memory_order_release);
     return res;
@@ -1450,7 +1450,8 @@ void task_scheduler::TeleportHandler()
             Shared::LastDataModel = 0;
             continue;
         }
-        if (Shared::HybridJobVtable == nullptr || Shared::OriginalHybridJobVtable != jobVFtable)
+        if (jobVFtable != Shared::HybridJobVtable &&
+            (Shared::HybridJobVtable == nullptr || Shared::OriginalHybridJobVtable != jobVFtable))
         {
             auto* newVFtable = new uintptr_t[kJobVtableSlots]{};
             bool copiedAll = true;
@@ -1463,7 +1464,7 @@ void task_scheduler::TeleportHandler()
                 }
                 newVFtable[i] = jobVFtable[i];
             }
-            if (!copiedAll)
+            if (!copiedAll || newVFtable[8] == 0 || newVFtable[8] == reinterpret_cast<uintptr_t>(&stepHook))
             {
                 delete[] newVFtable;
                 Reset("hybrid job vtable unreadable");
@@ -1475,8 +1476,6 @@ void task_scheduler::TeleportHandler()
             Shared::OriginalStepFunction = reinterpret_cast<Shared::JobStep_t>(newVFtable[8]);
             newVFtable[8] = reinterpret_cast<uintptr_t>(&stepHook);
 
-            // Keep the previous vtable alive: a live job may still hold its
-            // vptr until the assignment below swaps it.
             Shared::HybridJobVtable = newVFtable;
         }
 

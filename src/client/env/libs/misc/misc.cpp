@@ -692,7 +692,17 @@ inline const DirectFFlag* FindDirectFFlag(const std::string& rawName)
 int setfflag(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 1);
-    const char* value = lua_isboolean(L, 2) ? (lua_toboolean(L, 2) ? "true" : "false") : luaL_checkstring(L, 2);
+    std::string numBuf;
+    const char* value = nullptr;
+    if (lua_isboolean(L, 2))
+        value = lua_toboolean(L, 2) ? "true" : "false";
+    else if (lua_type(L, 2) == LUA_TNUMBER)
+    {
+        numBuf = std::to_string(lua_tointeger(L, 2));
+        value = numBuf.c_str();
+    }
+    else
+        value = luaL_checkstring(L, 2);
     FFlagAccess::FlagEntry entry{};
     if (FFlagAccess::FindFlagEntry(name, entry))
     {

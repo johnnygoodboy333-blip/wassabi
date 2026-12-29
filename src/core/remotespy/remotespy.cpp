@@ -807,19 +807,38 @@ void RegisterLua(lua_State* L)
     lua_setglobal(L, "__orion_remote_spy_snapshot");
 }
 
+static bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z')
+            ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z')
+            cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+        if (ca != cb)
+            return false;
+    }
+    return true;
+}
+
 bool HandleOutgoingCall(lua_State* L, int targetIdx, std::string_view method, int argStart, int argEnd)
 {
     if (!L || !lua_isuserdata(L, targetIdx) || !GetState().enabled)
         return false;
-    const std::string lower = Lower(method);
-    if (lower != "fireserver" && lower != "invokeserver" && lower != "fire" && lower != "invoke")
+    if (!EqualsAsciiIgnoreCase(method, "fireserver") && !EqualsAsciiIgnoreCase(method, "invokeserver") &&
+        !EqualsAsciiIgnoreCase(method, "fire") && !EqualsAsciiIgnoreCase(method, "invoke"))
         return false;
     std::string class_name;
     if (!Reflection::get_object_class_name(L, targetIdx, class_name))
         return false;
-    const std::string lowerClass = Lower(class_name);
-    if (lowerClass != "remoteevent" && lowerClass != "unreliableremoteevent" && lowerClass != "remotefunction" &&
-        lowerClass != "bindableevent" && lowerClass != "bindablefunction")
+    if (!EqualsAsciiIgnoreCase(class_name, "remoteevent") &&
+        !EqualsAsciiIgnoreCase(class_name, "unreliableremoteevent") &&
+        !EqualsAsciiIgnoreCase(class_name, "remotefunction") && !EqualsAsciiIgnoreCase(class_name, "bindableevent") &&
+        !EqualsAsciiIgnoreCase(class_name, "bindablefunction"))
         return false;
     uintptr_t address = 0;
     if (lua_isuserdata(L, targetIdx))

@@ -74,20 +74,58 @@ bool HasCrlf(const std::string& value)
     return value.find('\r') != std::string::npos || value.find('\n') != std::string::npos;
 }
 
+bool IsBlockedLocalOrMetadataHost(std::string_view host)
+{
+    if (host.empty())
+        return false;
+    char buf[256];
+    if (host.size() >= sizeof(buf))
+        return false;
+    for (size_t i = 0; i < host.size(); ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(host[i]);
+        buf[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
+    }
+    const std::string_view lower(buf, host.size());
+    if (lower == "localhost" || lower == "::1" || lower == "0.0.0.0" || lower == "169.254.169.254")
+        return true;
+    if (lower.size() >= 4 && lower.compare(0, 4, "127.") == 0)
+        return true;
+    return false;
+}
+
 bool IsLuarmorUrl(const std::string& url)
 {
     const auto p = module::core::environment::c_http::parse_url(url);
     if (p.host.empty())
         return false;
-    std::string host = p.host;
-    std::transform(host.begin(), host.end(), host.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     constexpr std::string_view kDomain = "luarmor.net";
     constexpr std::string_view kSubdomain = ".luarmor.net";
-    if (host == kDomain)
+    auto eqIgnoreCase = [](std::string_view a, std::string_view b)
+    {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            unsigned char ca = static_cast<unsigned char>(a[i]);
+            unsigned char cb = static_cast<unsigned char>(b[i]);
+            if (ca >= 'A' && ca <= 'Z')
+                ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z')
+                cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+            if (ca != cb)
+                return false;
+        }
         return true;
-    return host.size() > kSubdomain.size() &&
-           host.compare(host.size() - kSubdomain.size(), kSubdomain.size(), kSubdomain) == 0;
+    };
+    if (eqIgnoreCase(p.host, kDomain))
+        return true;
+    if (p.host.size() > kSubdomain.size())
+    {
+        const std::string_view tail(p.host.data() + p.host.size() - kSubdomain.size(), kSubdomain.size());
+        return eqIgnoreCase(tail, kSubdomain);
+    }
+    return false;
 }
 } // namespace
 
@@ -97,11 +135,16 @@ int module::core::environment::c_http::funcnameinc = 0;
 
 bool module::core::environment::c_http::is_url_blocked(const std::string& url)
 {
-    std::string lower = url;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    const auto parsed = parse_url(url);
+    if (IsBlockedLocalOrMetadataHost(parsed.host))
+        return true;
     for (const auto& domain : blocked_domains)
-        if (lower.find(domain) != std::string::npos)
+    {
+        auto it = std::search(url.begin(), url.end(), domain.begin(), domain.end(), [](unsigned char a, unsigned char b)
+                              { return std::tolower(a) == static_cast<unsigned char>(b); });
+        if (it != url.end())
             return true;
+    }
     return false;
 }
 
@@ -182,24 +225,47 @@ module::core::environment::parsed_url_t module::core::environment::c_http::parse
         return p;
 
     p.scheme = url.substr(0, scheme_end);
-    std::transform(p.scheme.begin(), p.scheme.end(), p.scheme.begin(), ::tolower);
+    std::transform(p.scheme.begin(), p.scheme.end(), p.scheme.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-    size_t host_start = scheme_end + 3;
-    size_t path_start = url.find('/', host_start);
+    const size_t host_start = scheme_end + 3;
+    const size_t delim = url.find_first_of("/?#", host_start);
     std::string host_port;
 
-    if (path_start == std::string::npos)
+    if (delim == std::string::npos)
     {
         host_port = url.substr(host_start);
         p.path = ("/");
     }
     else
     {
-        host_port = url.substr(host_start, path_start - host_start);
-        p.path = url.substr(path_start);
+        host_port = url.substr(host_start, delim - host_start);
+        const size_t frag = url.find('#', delim);
+        const std::string tail = (frag == std::string::npos) ? url.substr(delim) : url.substr(delim, frag - delim);
+        if (tail.empty())
+            p.path = ("/");
+        else if (tail[0] == '?')
+            p.path = "/" + tail;
+        else
+            p.path = tail;
     }
 
-    size_t colon = host_port.find(':');
+    size_t colon = std::string::npos;
+    if (!host_port.empty() && host_port.front() == '[')
+    {
+        const size_t close_bracket = host_port.find(']');
+        if (close_bracket == std::string::npos)
+        {
+            p.host.clear();
+            return p;
+        }
+        if (close_bracket + 1 < host_port.size() && host_port[close_bracket + 1] == ':')
+            colon = close_bracket + 1;
+    }
+    else
+    {
+        colon = host_port.find(':');
+    }
     if (colon != std::string::npos)
     {
         const std::string portText = host_port.substr(colon + 1);
@@ -394,8 +460,6 @@ module::core::environment::http_result_t module::core::environment::c_http::do_r
 
             result.success = true;
             result.status_code = status;
-            result.body = res->body;
-            result.headers = res->headers;
 
             ReleaseHttpClient(scheme_host, std::move(cli));
 
@@ -443,6 +507,9 @@ module::core::environment::http_result_t module::core::environment::c_http::do_r
                 current_url = next_url;
                 continue;
             }
+
+            result.body = std::move(res->body);
+            result.headers = std::move(res->headers);
 
             // Servers may gzip the body; decode it so scripts see plain text.
             const bool gzipEncoded = res->get_header_value("Content-Encoding") == "gzip";
@@ -636,8 +703,12 @@ static void read_game_ids(lua_State* L, std::string& job_id, std::string& place_
 
 // A repeated game:HttpGet on the same url returns the cached body, and the
 // optional NoCache argument forces a fresh request (debUNC checks both sides).
+static constexpr size_t kMaxHttpCacheEntries = 64;
+static constexpr size_t kMaxHttpCacheEntryBytes = 4 * 1024 * 1024;
+static constexpr size_t kMaxHttpCacheTotalBytes = 16 * 1024 * 1024;
 static std::mutex httpCacheMutex;
 static std::unordered_map<std::string, std::string> httpCache;
+static size_t httpCacheTotalBytes = 0;
 
 static bool http_cache_lookup(const std::string& url, std::string& out)
 {
@@ -652,11 +723,34 @@ static bool http_cache_lookup(const std::string& url, std::string& out)
 
 static void http_cache_store(const std::string& url, const std::string& body)
 {
-    std::lock_guard<std::mutex> lock(httpCacheMutex);
-    if (httpCache.size() > 64)
-        httpCache.clear();
+    if (body.size() > kMaxHttpCacheEntryBytes)
+        return;
 
-    httpCache[url] = body;
+    std::lock_guard<std::mutex> lock(httpCacheMutex);
+    auto existing = httpCache.find(url);
+    if (existing != httpCache.end())
+    {
+        httpCacheTotalBytes -= existing->second.size();
+        if (httpCacheTotalBytes + body.size() > kMaxHttpCacheTotalBytes)
+        {
+            httpCache.clear();
+            httpCacheTotalBytes = 0;
+        }
+        else
+        {
+            existing->second = body;
+            httpCacheTotalBytes += body.size();
+            return;
+        }
+    }
+    else if (httpCache.size() >= kMaxHttpCacheEntries || httpCacheTotalBytes + body.size() > kMaxHttpCacheTotalBytes)
+    {
+        httpCache.clear();
+        httpCacheTotalBytes = 0;
+    }
+
+    httpCache.emplace(url, body);
+    httpCacheTotalBytes += body.size();
 }
 
 static char kHttpErrorMarker = 0;
@@ -679,19 +773,17 @@ int module::core::environment::c_http::http_get_cont(lua_State* L, int status)
 
 inline int module::core::environment::c_http::http_get(lua_State* L)
 {
-    std::string url;
-
-    if (!lua_isstring(L, 1))
-    {
-        luaL_checkstring(L, 2);
-        url = lua_tostring(L, 2);
-    }
-    else
-    {
-        url = lua_tostring(L, 1);
-    }
-
     const int urlIndex = lua_isstring(L, 1) ? 1 : 2;
+    if (urlIndex == 2)
+        luaL_checkstring(L, 2);
+    size_t urlLen = 0;
+    const char* rawUrl = lua_tolstring(L, urlIndex, &urlLen);
+    std::string url(rawUrl ? rawUrl : "", rawUrl ? urlLen : 0);
+    if (url.find('\0') != std::string::npos)
+    {
+        luaL_argerror(L, urlIndex, ("invalid url"));
+        return 0;
+    }
     if (url.find(("http://")) != 0 && url.find(("https://")) != 0)
     {
         luaL_argerror(L, urlIndex, ("invalid protocol (expected 'http' or 'https')"));
@@ -748,14 +840,14 @@ inline int module::core::environment::c_http::http_get(lua_State* L)
 
     return Yielding::YieldExecution(
         L,
-        [url, headers, noCache]() -> std::function<int(lua_State*)>
+        [url = std::move(url), headers = std::move(headers), noCache]() mutable -> std::function<int(lua_State*)>
         {
             LOG_TRACE("HTTP", "GET started: url=%s", url.c_str());
             auto result = std::make_shared<http_result_t>(do_request(H_GET, url, headers, ""));
             LOG_TRACE("HTTP", "GET finished: url=%s status=%d bytes=%zu error=%s", url.c_str(), result->status_code,
                       result->body.size(), result->error.c_str());
 
-            return [result, url, noCache](lua_State* L) -> int
+            return [result = std::move(result), url = std::move(url), noCache](lua_State* L) -> int
             {
                 // A failed request must not look like a successful body. Raising
                 // from this resume callback surfaces as "resume callback raised a
@@ -791,8 +883,15 @@ inline int module::core::environment::c_http::request(lua_State* L)
     if (!lua_isstring(L, -1))
         luaL_error(L, ("missing or invalid 'Url'"));
 
-    std::string url = lua_tostring(L, -1);
+    size_t urlLen = 0;
+    const char* rawUrl = lua_tolstring(L, -1, &urlLen);
+    std::string url(rawUrl ? rawUrl : "", rawUrl ? urlLen : 0);
     lua_pop(L, 1);
+    if (url.find('\0') != std::string::npos)
+    {
+        luaL_error(L, ("invalid url"));
+        return 0;
+    }
 
     if (url.find(("http://")) != 0 && url.find(("https://")) != 0)
     {
@@ -1003,10 +1102,6 @@ inline int module::core::environment::c_http::request(lua_State* L)
 
 inline int module::core::environment::c_http::http_post(lua_State* L)
 {
-    std::string url;
-    std::string body;
-    std::string content_type = ("application/json");
-
     int arg_offset = 0;
     if (!lua_isstring(L, 1))
     {
@@ -1014,8 +1109,17 @@ inline int module::core::environment::c_http::http_post(lua_State* L)
         luaL_checkstring(L, 2);
     }
 
-    url = lua_tostring(L, 1 + arg_offset);
+    size_t url_len = 0;
+    const char* url_ptr = lua_tolstring(L, 1 + arg_offset, &url_len);
+    std::string url(url_ptr ? url_ptr : "", url_ptr ? url_len : 0);
+    if (url.find('\0') != std::string::npos)
+    {
+        luaL_argerror(L, 1 + arg_offset, ("invalid url"));
+        return 0;
+    }
 
+    std::string body;
+    std::string content_type = ("application/json");
     if (lua_isstring(L, 2 + arg_offset))
     {
         size_t body_len = 0;
@@ -1094,12 +1198,13 @@ inline int module::core::environment::c_http::http_post(lua_State* L)
     headers.insert({("Accept"), ("*/*")});
 
     return Yielding::YieldExecution(L,
-                                    [url, body, headers, content_type]() -> std::function<int(lua_State*)>
+                                    [url = std::move(url), body = std::move(body), headers = std::move(headers),
+                                     content_type = std::move(content_type)]() mutable -> std::function<int(lua_State*)>
                                     {
                                         auto result = std::make_shared<http_result_t>(
                                             do_request(H_POST, url, headers, body, content_type));
 
-                                        return [result](lua_State* L) -> int
+                                        return [result = std::move(result)](lua_State* L) -> int
                                         {
                                             if (!result->success)
                                             {

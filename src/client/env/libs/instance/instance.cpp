@@ -872,6 +872,7 @@ void Instance::register_lib(lua_State* L)
     Environment->make_global(L, ("cloneref"), Instance::cloneref, Instance::funcnameinc++);
     Environment->make_global(L, ("clonereference"), Instance::cloneref, Instance::funcnameinc++);
     Environment->make_global(L, ("getinstances"), Instance::getinstances, Instance::funcnameinc++);
+    Environment->make_global(L, ("getallinstances"), Instance::getinstances, Instance::funcnameinc++);
     Environment->make_global(L, ("getmodules"), Instance::getmodules, Instance::funcnameinc++);
     Environment->make_global(L, ("getinstancesbyclass"), Instance::getinstancesbyclass, Instance::funcnameinc++);
     Environment->make_global(L, ("isnetworkowner"), Instance::isnetworkowner, Instance::funcnameinc++);

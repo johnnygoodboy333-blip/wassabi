@@ -1619,6 +1619,7 @@ int hookfunction(lua_State* L)
 }
 int restorefunction(lua_State* L)
 {
+    std::lock_guard<std::recursive_mutex> writeLk(g_hookWriteMutex);
     const int argCount = lua_gettop(L);
     HookRecord* record = nullptr;
     HookLayer* layer = nullptr;
@@ -1911,7 +1912,18 @@ int isfunctionhooked(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     Closure* closure = clvalue(index2addr(L, 1));
-    lua_pushboolean(L, HookRecords.count(closure) > 0 && HookRecords[closure].OriginalRef != LUA_NOREF);
+    std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
+    auto it = HookRecords.find(closure);
+    lua_pushboolean(L, it != HookRecords.end() && it->second.OriginalRef != LUA_NOREF);
+    return 1;
+}
+
+int isfunctionprotected(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* closure = clvalue(index2addr(L, 1));
+    std::lock_guard<std::recursive_mutex> lk(g_hookWriteMutex);
+    lua_pushboolean(L, ProtectedClosures.contains(closure));
     return 1;
 }
 
@@ -1926,7 +1938,8 @@ inline int FinishLoadstring(lua_State* L, const std::string& Bytecode, const cha
     }
 
     Closure* cls = clvalue(luaA_toobject(L, -1));
-    task_scheduler::SetProtoCapabilities(cls->l.p, &MaxCapabilities);
+    if (cls && !cls->isC && cls->l.p)
+        task_scheduler::SetProtoCapabilities(cls->l.p, &MaxCapabilities);
 
     LOG_TRACE("Loadstring", "Loaded %zu byte bytecode", Bytecode.size());
     return 1;
@@ -2058,13 +2071,14 @@ int loadstring(lua_State* L)
 
     if (sourceLen >= 16384 && lua_isyieldable(L))
     {
-        return Yielding::YieldExecution(L,
-                                        [Source, ChunkName]() mutable -> std::function<int(lua_State*)>
-                                        {
-                                            std::string Bytecode = Execution::CompileScript(Source);
-                                            return [ChunkName, Bytecode](lua_State* L) -> int
-                                            { return FinishLoadstring(L, Bytecode, ChunkName.c_str()); };
-                                        });
+        return Yielding::YieldExecution(
+            L,
+            [Source = std::move(Source), ChunkName = std::move(ChunkName)]() mutable -> std::function<int(lua_State*)>
+            {
+                std::string Bytecode = Execution::CompileScript(Source);
+                return [ChunkName = std::move(ChunkName), Bytecode = std::move(Bytecode)](lua_State* L) -> int
+                { return FinishLoadstring(L, Bytecode, ChunkName.c_str()); };
+            });
     }
 
     std::string Bytecode = Execution::CompileScript(Source);

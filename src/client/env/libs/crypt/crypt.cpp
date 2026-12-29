@@ -1496,6 +1496,134 @@ void ResetLibraryState()
     // Crypt has no mutable global state to reset
 }
 
+int hexencode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.resize(len * 2);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char b = static_cast<unsigned char>(data[i]);
+        out[i * 2] = kHex[b >> 4];
+        out[i * 2 + 1] = kHex[b & 0x0F];
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int hexdecode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    if (len % 2 != 0)
+        luaL_error(L, "invalid hex string length");
+    auto hexVal = [](unsigned char c) -> int
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F')
+            return 10 + (c - 'A');
+        return -1;
+    };
+    std::string out;
+    out.resize(len / 2);
+    for (size_t i = 0; i < len; i += 2)
+    {
+        const int hi = hexVal(static_cast<unsigned char>(data[i]));
+        const int lo = hexVal(static_cast<unsigned char>(data[i + 1]));
+        if (hi < 0 || lo < 0)
+            luaL_error(L, "invalid hex character");
+        out[i / 2] = static_cast<char>((hi << 4) | lo);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int urlencode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~')
+        {
+            out.push_back(static_cast<char>(c));
+        }
+        else
+        {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        }
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int urldecode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    auto hexVal = [](unsigned char c) -> int
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F')
+            return 10 + (c - 'A');
+        return -1;
+    };
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        if (data[i] == '%' && i + 2 < len)
+        {
+            const int hi = hexVal(static_cast<unsigned char>(data[i + 1]));
+            const int lo = hexVal(static_cast<unsigned char>(data[i + 2]));
+            if (hi >= 0 && lo >= 0)
+            {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        else if (data[i] == '+')
+        {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(data[i]);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int crc32(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i)
+    {
+        crc ^= static_cast<unsigned char>(data[i]);
+        for (int b = 0; b < 8; ++b)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    lua_pushnumber(L, static_cast<double>(~crc));
+    return 1;
+}
+
 void register_lib(lua_State* L)
 {
     funcnameinc = 0;
@@ -1580,6 +1708,25 @@ void register_lib(lua_State* L)
     Environment->make_table_function(L, ("lz4decompress"), lz4decompress, funcnameinc++);
     Environment->make_table_function(L, ("zstdcompress"), zstdcompress, funcnameinc++);
     Environment->make_table_function(L, ("zstddecompress"), zstddecompress, funcnameinc++);
+    Environment->make_table_function(L, ("hexencode"), hexencode, funcnameinc++);
+    Environment->make_table_function(L, ("hexdecode"), hexdecode, funcnameinc++);
+    Environment->make_table_function(L, ("urlencode"), urlencode, funcnameinc++);
+    Environment->make_table_function(L, ("urldecode"), urldecode, funcnameinc++);
+    Environment->make_table_function(L, ("crc32"), crc32, funcnameinc++);
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), hexencode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), hexdecode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("hex"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), urlencode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), urldecode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("url"));
 
     lua_newtable(L);
     lua_setreadonly(L, -1, false);
@@ -1589,6 +1736,25 @@ void register_lib(lua_State* L)
     Environment->make_table_function(L, ("lz4decompress"), lz4decompress, funcnameinc++);
     Environment->make_table_function(L, ("zstdcompress"), zstdcompress, funcnameinc++);
     Environment->make_table_function(L, ("zstddecompress"), zstddecompress, funcnameinc++);
+    Environment->make_table_function(L, ("hexencode"), hexencode, funcnameinc++);
+    Environment->make_table_function(L, ("hexdecode"), hexdecode, funcnameinc++);
+    Environment->make_table_function(L, ("urlencode"), urlencode, funcnameinc++);
+    Environment->make_table_function(L, ("urldecode"), urldecode, funcnameinc++);
+    Environment->make_table_function(L, ("crc32"), crc32, funcnameinc++);
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), hexencode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), hexdecode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("hex"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), urlencode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), urldecode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("url"));
     lua_setreadonly(L, -1, true);
     lua_setfield(L, -2, ("base64"));
 

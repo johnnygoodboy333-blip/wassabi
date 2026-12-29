@@ -2096,6 +2096,7 @@ int getpcd(lua_State* L)
 int getbspval(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
+    const bool encodeBase64 = (lua_gettop(L) < 3 || lua_isnil(L, 3)) ? true : (lua_toboolean(L, 3) != 0);
     if (lua_gettop(L) < 2 || lua_isnil(L, 2))
     {
         lua_settop(L, 1);
@@ -2108,7 +2109,7 @@ int getbspval(lua_State* L)
     }
 
     int ret = gethiddenproperty(L);
-    if (ret >= 1 && lua_isstring(L, -ret))
+    if (encodeBase64 && ret >= 1 && lua_isstring(L, -ret))
     {
         int valIdx = lua_gettop(L) - ret + 1;
         lua_getglobal(L, ("base64encode"));
