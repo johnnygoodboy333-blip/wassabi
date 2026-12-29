@@ -4037,6 +4037,387 @@ static int CustomFilter_new(lua_State* L)
     return 1;
 }
 
+static int RangeFilterMatches(lua_State* L)
+{
+    return NumberFilterMatches(L);
+}
+
+static int LengthFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const int t = lua_type(L, targetStack);
+    if (t != LUA_TSTRING && t != LUA_TTABLE)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const size_t len = lua_objlen(L, targetStack);
+    lua_getfield(L, 1, "Min");
+    if (lua_isnumber(L, -1) && static_cast<double>(len) < lua_tonumber(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "Max");
+    if (lua_isnumber(L, -1) && static_cast<double>(len) > lua_tonumber(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_pop(L, 1);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int MetatableFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L) || !lua_getmetatable(L, targetStack))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getfield(L, 1, "Metatable");
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 2);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    const int eq = lua_rawequal(L, -1, -2);
+    lua_pop(L, 2);
+    lua_pushboolean(L, eq);
+    return 1;
+}
+
+static int UpvalueFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L) || !lua_isfunction(L, targetStack))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    Closure* cl = clvalue(luaA_toobject(L, targetStack));
+    lua_getfield(L, 1, "Count");
+    const int expected = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    lua_pushboolean(L, cl && cl->nupvalues == expected);
+    return 1;
+}
+
+static int RangeFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const double minVal = luaL_checknumber(L, 2);
+    const double maxVal = luaL_checknumber(L, 3);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "RangeFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushnumber(L, minVal);
+    lua_setfield(L, outIdx, "Min");
+    lua_pushnumber(L, maxVal);
+    lua_setfield(L, outIdx, "Max");
+    lua_pushcfunction(L, RangeFilterMatches, "RangeFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int LengthFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const int argc = lua_gettop(L);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "LengthFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    if (argc >= 2 && lua_isnumber(L, 2))
+    {
+        lua_pushnumber(L, lua_tonumber(L, 2));
+        lua_setfield(L, outIdx, "Min");
+    }
+    if (argc >= 3 && lua_isnumber(L, 3))
+    {
+        lua_pushnumber(L, lua_tonumber(L, 3));
+        lua_setfield(L, outIdx, "Max");
+    }
+    lua_pushcfunction(L, LengthFilterMatches, "LengthFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int MetatableFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const int argc = lua_gettop(L);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "MetatableFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    if (argc >= 2 && lua_istable(L, 2))
+    {
+        lua_pushvalue(L, 2);
+        lua_setfield(L, outIdx, "Metatable");
+    }
+    lua_pushcfunction(L, MetatableFilterMatches, "MetatableFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int UpvalueFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const int count = luaL_checkinteger(L, 2);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "UpvalueFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushinteger(L, count);
+    lua_setfield(L, outIdx, "Count");
+    lua_pushcfunction(L, UpvalueFilterMatches, "UpvalueFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int InequalityFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getfield(L, 1, "Value");
+    const int eq = lua_equal(L, targetStack, -1);
+    lua_pop(L, 1);
+    lua_pushboolean(L, eq == 0);
+    return 1;
+}
+
+static int GreaterThanFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L) || !lua_isnumber(L, targetStack))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getfield(L, 1, "Threshold");
+    const double th = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    lua_pushboolean(L, lua_tonumber(L, targetStack) > th);
+    return 1;
+}
+
+static int LessThanFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L) || !lua_isnumber(L, targetStack))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getfield(L, 1, "Threshold");
+    const double th = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    lua_pushboolean(L, lua_tonumber(L, targetStack) < th);
+    return 1;
+}
+
+static int CallableFilterMatches(lua_State* L)
+{
+    lua_getfield(L, 1, "ArgIndex");
+    const int argIdx = static_cast<int>(lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    const int targetStack = 1 + argIdx;
+    if (argIdx < 1 || targetStack > lua_gettop(L))
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (lua_isfunction(L, targetStack))
+    {
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    if (lua_getmetatable(L, targetStack))
+    {
+        lua_getfield(L, -1, "__call");
+        const bool hasCall = !lua_isnil(L, -1);
+        lua_pop(L, 2);
+        lua_pushboolean(L, hasCall);
+        return 1;
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+static int EqualityFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    luaL_checkany(L, 2);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "EqualityFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushvalue(L, 2);
+    lua_setfield(L, outIdx, "Value");
+    lua_pushcfunction(L, ArgFilterMatches, "EqualityFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int InequalityFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    luaL_checkany(L, 2);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "InequalityFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushvalue(L, 2);
+    lua_setfield(L, outIdx, "Value");
+    lua_pushcfunction(L, InequalityFilterMatches, "InequalityFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int GreaterThanFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const double th = luaL_checknumber(L, 2);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "GreaterThanFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushnumber(L, th);
+    lua_setfield(L, outIdx, "Threshold");
+    lua_pushcfunction(L, GreaterThanFilterMatches, "GreaterThanFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int LessThanFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    const double th = luaL_checknumber(L, 2);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "LessThanFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushnumber(L, th);
+    lua_setfield(L, outIdx, "Threshold");
+    lua_pushcfunction(L, LessThanFilterMatches, "LessThanFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int CallableFilter_new(lua_State* L)
+{
+    const int argIdx = luaL_checkinteger(L, 1);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_pushstring(L, "CallableFilter");
+    lua_setfield(L, outIdx, "Type");
+    lua_pushinteger(L, argIdx);
+    lua_setfield(L, outIdx, "ArgIndex");
+    lua_pushcfunction(L, CallableFilterMatches, "CallableFilter");
+    lua_setfield(L, outIdx, "Matches");
+    AttachFilterMeta(L, outIdx);
+    return 1;
+}
+
+static int getclosureinfo(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    lua_newtable(L);
+    const int tbl = lua_gettop(L);
+    lua_pushboolean(L, cl->isC != 0);
+    lua_setfield(L, tbl, "is_c");
+    lua_pushboolean(L, cl->isC == 0);
+    lua_setfield(L, tbl, "is_l");
+    lua_pushboolean(L, Closures::IsExecutorClosure(cl));
+    lua_setfield(L, tbl, "is_executor");
+    lua_pushinteger(L, cl->nupvalues);
+    lua_setfield(L, tbl, "nups");
+    if (cl->isC)
+    {
+        lua_pushstring(L, (cl->c.debugname && cl->c.debugname->data) ? cl->c.debugname->data : "");
+        lua_setfield(L, tbl, "name");
+        lua_pushinteger(L, 0);
+        lua_setfield(L, tbl, "nparams");
+        lua_pushboolean(L, 1);
+        lua_setfield(L, tbl, "is_vararg");
+    }
+    else if (cl->l.p)
+    {
+        Proto* p = cl->l.p;
+        lua_pushstring(L, (p->debugname && p->debugname->data) ? p->debugname->data : "");
+        lua_setfield(L, tbl, "name");
+        lua_pushinteger(L, p->numparams);
+        lua_setfield(L, tbl, "nparams");
+        lua_pushboolean(L, p->is_vararg != 0);
+        lua_setfield(L, tbl, "is_vararg");
+        lua_pushinteger(L, p->linedefined);
+        lua_setfield(L, tbl, "linedefined");
+        lua_pushstring(L, (p->source && p->source->data) ? p->source->data : "");
+        lua_setfield(L, tbl, "source");
+    }
+    return 1;
+}
+
 static int FilterCtorCall(lua_State* L)
 {
     lua_getfield(L, 1, "new");
@@ -4128,11 +4509,22 @@ void register_lib(lua_State* L)
     RegisterFilterClass(L, "BooleanFilter", BooleanFilter_new);
     RegisterFilterClass(L, "NilFilter", NilFilter_new);
     RegisterFilterClass(L, "CustomFilter", CustomFilter_new);
+    RegisterFilterClass(L, "RangeFilter", RangeFilter_new);
+    RegisterFilterClass(L, "LengthFilter", LengthFilter_new);
+    RegisterFilterClass(L, "MetatableFilter", MetatableFilter_new);
+    RegisterFilterClass(L, "UpvalueFilter", UpvalueFilter_new);
+    RegisterFilterClass(L, "EqualityFilter", EqualityFilter_new);
+    RegisterFilterClass(L, "InequalityFilter", InequalityFilter_new);
+    RegisterFilterClass(L, "GreaterThanFilter", GreaterThanFilter_new);
+    RegisterFilterClass(L, "LessThanFilter", LessThanFilter_new);
+    RegisterFilterClass(L, "CallableFilter", CallableFilter_new);
     lua_newtable(L);
-    const char* filterNames[] = {"AnyFilter",      "AllFilter",      "NotFilter",    "TypeFilter",   "NamecallFilter",
-                                 "InstanceFilter", "UserdataFilter", "ArgFilter",    "ClassFilter",  "TableFilter",
-                                 "FunctionFilter", "ClosureFilter",  "NumberFilter", "StringFilter", "ThreadFilter",
-                                 "BooleanFilter",  "NilFilter",      "CustomFilter"};
+    const char* filterNames[] = {
+        "AnyFilter",         "AllFilter",      "NotFilter",       "TypeFilter",    "NamecallFilter", "InstanceFilter",
+        "UserdataFilter",    "ArgFilter",      "ClassFilter",     "TableFilter",   "FunctionFilter", "ClosureFilter",
+        "NumberFilter",      "StringFilter",   "ThreadFilter",    "BooleanFilter", "NilFilter",      "CustomFilter",
+        "RangeFilter",       "LengthFilter",   "MetatableFilter", "UpvalueFilter", "EqualityFilter", "InequalityFilter",
+        "GreaterThanFilter", "LessThanFilter", "CallableFilter"};
     for (const char* fname : filterNames)
     {
         lua_getglobal(L, fname);
@@ -4140,5 +4532,7 @@ void register_lib(lua_State* L)
     }
     lua_setglobal(L, "FilterBase");
     Environment->make_global(L, ("getfilter"), getfilter, Script::funcnameinc++);
+    Environment->make_global(L, ("getclosureinfo"), getclosureinfo, Script::funcnameinc++);
+    Environment->make_global(L, ("get_closure_info"), getclosureinfo, Script::funcnameinc++);
 }
 } // namespace Script

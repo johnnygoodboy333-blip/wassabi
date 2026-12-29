@@ -1576,7 +1576,10 @@ void RenderAll(ImDrawList* dl)
     for (Object* o : ordered)
         if (streamproofAll || o->streamproof)
             streamproofObjects.push_back(o);
-    RenderStreamproofOverlay(streamproofObjects, static_cast<int>(display.x), static_cast<int>(display.y), s);
+    if (!streamproofObjects.empty())
+        RenderStreamproofOverlay(streamproofObjects, static_cast<int>(display.x), static_cast<int>(display.y), s);
+    else
+        HideStreamproofOverlay();
 
     for (Object* o : ordered)
     {

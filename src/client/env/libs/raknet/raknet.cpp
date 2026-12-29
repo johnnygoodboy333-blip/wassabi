@@ -780,7 +780,7 @@ void* __fastcall rakpeerReceiveHook(int64_t* _this)
 }
 void InitializeHook(uintptr_t Peer)
 {
-    if (hooked || !Peer || !CheckMemory(Peer + 0x300))
+    if (hooked || !Peer || !CheckMemory(Peer) || !CheckMemory(Peer + Offsets::Raknet::RakPeer))
         return;
     const uintptr_t expectedVtable = ClientOffsets::RakNet::PeerVTable;
     uintptr_t RakPeer = *reinterpret_cast<uintptr_t*>(Peer + Offsets::Raknet::RakPeer);
@@ -796,6 +796,8 @@ void InitializeHook(uintptr_t Peer)
     {
         for (uintptr_t off = 0x100; off <= 0x300; off += 8)
         {
+            if (!CheckMemory(Peer + off))
+                break;
             uintptr_t cand = *reinterpret_cast<uintptr_t*>(Peer + off);
             if (hasExpectedVtable(cand))
             {

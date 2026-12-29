@@ -74,23 +74,114 @@ bool HasCrlf(const std::string& value)
     return value.find('\r') != std::string::npos || value.find('\n') != std::string::npos;
 }
 
+inline bool IsPrivateOrReservedIpv4(uint32_t ip)
+{
+    const uint8_t a = static_cast<uint8_t>((ip >> 24) & 0xFF);
+    const uint8_t b = static_cast<uint8_t>((ip >> 16) & 0xFF);
+    if (a == 0 || a == 10 || a == 127)
+        return true;
+    if (a == 169 && b == 254)
+        return true;
+    if (a == 172 && b >= 16 && b <= 31)
+        return true;
+    if (a == 192 && b == 168)
+        return true;
+    if (a == 100 && b >= 64 && b <= 127)
+        return true;
+    return false;
+}
+
+inline bool TryParseIpv4Token(std::string_view host, uint32_t& outIp)
+{
+    if (host.empty() || host.size() > 64)
+        return false;
+    char buf[65];
+    std::memcpy(buf, host.data(), host.size());
+    buf[host.size()] = '\0';
+    unsigned long parts[4]{};
+    int count = 0;
+    const char* cur = buf;
+    while (*cur)
+    {
+        if (count >= 4)
+            return false;
+        char* end = nullptr;
+        if (!std::isdigit(static_cast<unsigned char>(*cur)))
+            return false;
+        unsigned long val = std::strtoul(cur, &end, 0);
+        if (end == cur)
+            return false;
+        parts[count++] = val;
+        if (*end == '.')
+        {
+            cur = end + 1;
+            if (*cur == '\0')
+                return false;
+        }
+        else if (*end == '\0')
+        {
+            break;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    if (count == 1)
+    {
+        outIp = static_cast<uint32_t>(parts[0]);
+        return true;
+    }
+    if (count == 4 && parts[0] <= 255 && parts[1] <= 255 && parts[2] <= 255 && parts[3] <= 255)
+    {
+        outIp = (static_cast<uint32_t>(parts[0]) << 24) | (static_cast<uint32_t>(parts[1]) << 16) |
+                (static_cast<uint32_t>(parts[2]) << 8) | static_cast<uint32_t>(parts[3]);
+        return true;
+    }
+    return false;
+}
+
 bool IsBlockedLocalOrMetadataHost(std::string_view host)
 {
-    if (host.empty())
+    while (!host.empty() && (host.front() == '[' || host.back() == ']' || host.back() == '.'))
+    {
+        if (host.front() == '[')
+            host.remove_prefix(1);
+        else
+            host.remove_suffix(1);
+    }
+    if (host.empty() || host.size() >= 256)
         return false;
     char buf[256];
-    if (host.size() >= sizeof(buf))
-        return false;
     for (size_t i = 0; i < host.size(); ++i)
     {
         unsigned char c = static_cast<unsigned char>(host[i]);
         buf[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
     }
     const std::string_view lower(buf, host.size());
-    if (lower == "localhost" || lower == "::1" || lower == "0.0.0.0" || lower == "169.254.169.254")
+    if (lower == "localhost" || lower == "::" || lower == "::1" || lower == "0:0:0:0:0:0:0:1" ||
+        lower == "0:0:0:0:0:0:0:0" || lower == "metadata.google.internal" || lower == "metadata.goog")
         return true;
-    if (lower.size() >= 4 && lower.compare(0, 4, "127.") == 0)
+    auto endsWith = [&](std::string_view suffix)
+    {
+        return lower.size() >= suffix.size() && lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    if (endsWith(".localhost") || endsWith(".local") || endsWith(".internal") || endsWith(".home.arpa"))
         return true;
+    if (lower.compare(0, 7, "::ffff:") == 0)
+    {
+        uint32_t mappedIp = 0;
+        if (TryParseIpv4Token(lower.substr(7), mappedIp) && IsPrivateOrReservedIpv4(mappedIp))
+            return true;
+    }
+    if (lower.find(':') != std::string_view::npos)
+    {
+        if (lower.compare(0, 4, "fe80") == 0 || lower.compare(0, 2, "fc") == 0 || lower.compare(0, 2, "fd") == 0)
+            return true;
+    }
+    uint32_t ipv4 = 0;
+    if (TryParseIpv4Token(lower, ipv4))
+        return IsPrivateOrReservedIpv4(ipv4);
     return false;
 }
 
@@ -930,8 +1021,12 @@ inline int module::core::environment::c_http::request(lua_State* L)
 
             std::string key = lua_tostring(L, -2);
             std::string value = lua_tostring(L, -1);
-            if (_stricmp(key.c_str(), ("Content-Length")) == 0)
-                luaL_error(L, ("'Content-Length' cannot be overwritten"));
+            if (_stricmp(key.c_str(), ("Content-Length")) == 0 || _stricmp(key.c_str(), ("Host")) == 0 ||
+                _stricmp(key.c_str(), ("Connection")) == 0 || _stricmp(key.c_str(), ("Transfer-Encoding")) == 0 ||
+                _stricmp(key.c_str(), ("Proxy-Authorization")) == 0 || _stricmp(key.c_str(), ("Keep-Alive")) == 0 ||
+                _stricmp(key.c_str(), ("Upgrade")) == 0 || _stricmp(key.c_str(), ("TE")) == 0 ||
+                _stricmp(key.c_str(), ("Trailer")) == 0)
+                luaL_error(L, ("restricted header cannot be overwritten"));
             if (HasCrlf(key) || HasCrlf(value))
                 luaL_error(L, ("'Headers' must not contain CR or LF"));
 

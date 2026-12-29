@@ -1620,7 +1620,1012 @@ int crc32(lua_State* L)
         for (int b = 0; b < 8; ++b)
             crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
     }
-    lua_pushnumber(L, static_cast<double>(~crc));
+    const uint32_t finalCrc = ~crc;
+    lua_pushnumber(L, static_cast<double>(finalCrc));
+    return 1;
+}
+
+int base32encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    std::string out;
+    out.reserve(((len + 4) / 5) * 8);
+    uint32_t buffer = 0;
+    int bitsLeft = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        buffer = (buffer << 8) | static_cast<unsigned char>(data[i]);
+        bitsLeft += 8;
+        while (bitsLeft >= 5)
+        {
+            out.push_back(kAlpha[(buffer >> (bitsLeft - 5)) & 0x1F]);
+            bitsLeft -= 5;
+        }
+    }
+    if (bitsLeft > 0)
+        out.push_back(kAlpha[(buffer << (5 - bitsLeft)) & 0x1F]);
+    while (out.size() % 8 != 0)
+        out.push_back('=');
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int base32decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    std::string out;
+    out.reserve((len * 5) / 8);
+    uint32_t buffer = 0;
+    int bitsLeft = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        if (c == '=' || c == ' ' || c == '\r' || c == '\n' || c == '\t')
+            continue;
+        int val = -1;
+        if (c >= 'A' && c <= 'Z')
+            val = c - 'A';
+        else if (c >= 'a' && c <= 'z')
+            val = c - 'a';
+        else if (c >= '2' && c <= '7')
+            val = 26 + (c - '2');
+        else
+            luaL_error(L, "invalid base32 character");
+        buffer = (buffer << 5) | static_cast<uint32_t>(val);
+        bitsLeft += 5;
+        if (bitsLeft >= 8)
+        {
+            out.push_back(static_cast<char>((buffer >> (bitsLeft - 8)) & 0xFF));
+            bitsLeft -= 8;
+        }
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int rot13(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    std::string out(data, len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(out[i]);
+        if (c >= 'A' && c <= 'Z')
+            out[i] = static_cast<char>('A' + ((c - 'A' + 13) % 26));
+        else if (c >= 'a' && c <= 'z')
+            out[i] = static_cast<char>('a' + ((c - 'a' + 13) % 26));
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int xor_bytes(lua_State* L)
+{
+    size_t dataLen = 0;
+    size_t keyLen = 0;
+    const char* data = luaL_checklstring(L, 1, &dataLen);
+    const char* key = luaL_checklstring(L, 2, &keyLen);
+    if (keyLen == 0)
+        luaL_argerror(L, 2, "key cannot be empty");
+    std::string out(data, dataLen);
+    for (size_t i = 0; i < dataLen; ++i)
+        out[i] = static_cast<char>(static_cast<unsigned char>(out[i]) ^ static_cast<unsigned char>(key[i % keyLen]));
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int fnv1a(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i)
+    {
+        h ^= static_cast<unsigned char>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    lua_pushlstring(L, buf, 16);
+    return 1;
+}
+
+static int HashFixedAlg(lua_State* L, LPCWSTR bcryptAlg)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, bcryptAlg, nullptr, 0)))
+        luaL_error(L, "failed to open hash algorithm");
+    DWORD hashLen = 0;
+    DWORD cbData = 0;
+    BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cbData, 0);
+    std::vector<unsigned char> digest(hashLen);
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    const bool ok = BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, nullptr, 0, 0)) &&
+                    BCRYPT_SUCCESS(BCryptHashData(hHash, reinterpret_cast<PUCHAR>(const_cast<char*>(data)),
+                                                  static_cast<ULONG>(len), 0)) &&
+                    BCRYPT_SUCCESS(BCryptFinishHash(hHash, digest.data(), hashLen, 0));
+    if (hHash)
+        BCryptDestroyHash(hHash);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (!ok)
+        luaL_error(L, "hash failed");
+    static const char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.resize(static_cast<size_t>(hashLen) * 2);
+    for (DWORD i = 0; i < hashLen; ++i)
+    {
+        hex[static_cast<size_t>(i) * 2] = kHex[digest[i] >> 4];
+        hex[static_cast<size_t>(i) * 2 + 1] = kHex[digest[i] & 0x0F];
+    }
+    lua_pushlstring(L, hex.data(), hex.size());
+    return 1;
+}
+
+static int HmacFixedAlg(lua_State* L, LPCWSTR bcryptAlg)
+{
+    size_t dataLen = 0;
+    size_t keyLen = 0;
+    const char* data = luaL_checklstring(L, 1, &dataLen);
+    const char* key = luaL_checklstring(L, 2, &keyLen);
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, bcryptAlg, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)))
+        luaL_error(L, "failed to open hmac algorithm");
+    DWORD hashLen = 0;
+    DWORD cbData = 0;
+    BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hashLen), sizeof(hashLen), &cbData, 0);
+    std::vector<unsigned char> digest(hashLen);
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    const bool ok =
+        BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(key)),
+                                        static_cast<ULONG>(keyLen), 0)) &&
+        BCRYPT_SUCCESS(
+            BCryptHashData(hHash, reinterpret_cast<PUCHAR>(const_cast<char*>(data)), static_cast<ULONG>(dataLen), 0)) &&
+        BCRYPT_SUCCESS(BCryptFinishHash(hHash, digest.data(), hashLen, 0));
+    if (hHash)
+        BCryptDestroyHash(hHash);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (!ok)
+        luaL_error(L, "hmac failed");
+    static const char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.resize(static_cast<size_t>(hashLen) * 2);
+    for (DWORD i = 0; i < hashLen; ++i)
+    {
+        hex[static_cast<size_t>(i) * 2] = kHex[digest[i] >> 4];
+        hex[static_cast<size_t>(i) * 2 + 1] = kHex[digest[i] & 0x0F];
+    }
+    lua_pushlstring(L, hex.data(), hex.size());
+    return 1;
+}
+
+int sha1_fn(lua_State* L)
+{
+    return HashFixedAlg(L, BCRYPT_SHA1_ALGORITHM);
+}
+int sha256_fn(lua_State* L)
+{
+    return HashFixedAlg(L, BCRYPT_SHA256_ALGORITHM);
+}
+int sha384_fn(lua_State* L)
+{
+    return HashFixedAlg(L, BCRYPT_SHA384_ALGORITHM);
+}
+int sha512_fn(lua_State* L)
+{
+    return HashFixedAlg(L, BCRYPT_SHA512_ALGORITHM);
+}
+int md5_fn(lua_State* L)
+{
+    return HashFixedAlg(L, BCRYPT_MD5_ALGORITHM);
+}
+int hmac_sha256_fn(lua_State* L)
+{
+    return HmacFixedAlg(L, BCRYPT_SHA256_ALGORITHM);
+}
+int hmac_sha512_fn(lua_State* L)
+{
+    return HmacFixedAlg(L, BCRYPT_SHA512_ALGORITHM);
+}
+
+int crc16(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint16_t crc = 0xFFFFu;
+    for (size_t i = 0; i < len; ++i)
+    {
+        crc ^= static_cast<uint16_t>(static_cast<unsigned char>(data[i])) << 8;
+        for (int b = 0; b < 8; ++b)
+            crc = (crc & 0x8000u) ? static_cast<uint16_t>((crc << 1) ^ 0x1021u) : static_cast<uint16_t>(crc << 1);
+    }
+    lua_pushinteger(L, crc);
+    return 1;
+}
+
+int luhn_check(lua_State* L)
+{
+    size_t len = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    int sum = 0;
+    bool alt = false;
+    int digits = 0;
+    for (size_t i = len; i > 0; --i)
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i - 1]);
+        if (c == ' ' || c == '-')
+            continue;
+        if (c < '0' || c > '9')
+        {
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        int d = c - '0';
+        if (alt)
+        {
+            d *= 2;
+            if (d > 9)
+                d -= 9;
+        }
+        sum += d;
+        alt = !alt;
+        ++digits;
+    }
+    lua_pushboolean(L, digits > 0 && (sum % 10) == 0);
+    return 1;
+}
+
+int rle_encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    std::string out;
+    out.reserve(len);
+    size_t i = 0;
+    while (i < len)
+    {
+        const char ch = data[i];
+        size_t run = 1;
+        while (i + run < len && data[i + run] == ch && run < 255)
+            ++run;
+        out.push_back(static_cast<char>(static_cast<unsigned char>(run)));
+        out.push_back(ch);
+        i += run;
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int rle_decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    if (len % 2 != 0)
+        luaL_error(L, "invalid rle payload length");
+    std::string out;
+    for (size_t i = 0; i < len; i += 2)
+    {
+        const unsigned char run = static_cast<unsigned char>(data[i]);
+        out.append(run, data[i + 1]);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int adler32(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint32_t a = 1;
+    uint32_t b = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        a = (a + static_cast<unsigned char>(data[i])) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    const uint32_t sum = (b << 16) | a;
+    lua_pushnumber(L, static_cast<double>(sum));
+    return 1;
+}
+
+int xxhash32(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    const uint32_t seed = static_cast<uint32_t>(luaL_optinteger(L, 2, 0));
+    constexpr uint32_t P1 = 0x9E3779B1u;
+    constexpr uint32_t P2 = 0x85EBCA77u;
+    constexpr uint32_t P3 = 0xC2B2AE3Du;
+    constexpr uint32_t P4 = 0x27D4EB2Fu;
+    constexpr uint32_t P5 = 0x165667B1u;
+    auto rotl32 = [](uint32_t x, int r) -> uint32_t { return (x << r) | (x >> (32 - r)); };
+    auto read32 = [](const unsigned char* p) -> uint32_t
+    {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+               (static_cast<uint32_t>(p[3]) << 24);
+    };
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(data);
+    const unsigned char* const end = p + len;
+    uint32_t h32 = 0;
+    if (len >= 16)
+    {
+        const unsigned char* const limit = end - 16;
+        uint32_t v1 = seed + P1 + P2;
+        uint32_t v2 = seed + P2;
+        uint32_t v3 = seed + 0;
+        uint32_t v4 = seed - P1;
+        do
+        {
+            v1 = rotl32(v1 + read32(p) * P2, 13) * P1;
+            p += 4;
+            v2 = rotl32(v2 + read32(p) * P2, 13) * P1;
+            p += 4;
+            v3 = rotl32(v3 + read32(p) * P2, 13) * P1;
+            p += 4;
+            v4 = rotl32(v4 + read32(p) * P2, 13) * P1;
+            p += 4;
+        } while (p <= limit);
+        h32 = rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18);
+    }
+    else
+    {
+        h32 = seed + P5;
+    }
+    h32 += static_cast<uint32_t>(len);
+    while (p + 4 <= end)
+    {
+        h32 += read32(p) * P3;
+        h32 = rotl32(h32, 17) * P4;
+        p += 4;
+    }
+    while (p < end)
+    {
+        h32 += static_cast<uint32_t>(*p) * P5;
+        h32 = rotl32(h32, 11) * P1;
+        ++p;
+    }
+    h32 ^= h32 >> 15;
+    h32 *= P2;
+    h32 ^= h32 >> 13;
+    h32 *= P3;
+    h32 ^= h32 >> 16;
+    lua_pushnumber(L, static_cast<double>(h32));
+    return 1;
+}
+
+int uuid_v4(lua_State* L)
+{
+    unsigned char bytes[16]{};
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        luaL_error(L, "BCryptGenRandom failed");
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    char out[37];
+    std::snprintf(out, sizeof(out), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", bytes[0],
+                  bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10],
+                  bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+    lua_pushlstring(L, out, 36);
+    return 1;
+}
+
+int pbkdf2(lua_State* L)
+{
+    size_t passLen = 0;
+    size_t saltLen = 0;
+    const char* pass = luaL_checklstring(L, 1, &passLen);
+    const char* salt = luaL_checklstring(L, 2, &saltLen);
+    const int iterations = static_cast<int>(luaL_optinteger(L, 3, 10000));
+    const int keyLen = static_cast<int>(luaL_optinteger(L, 4, 32));
+    const char* algName = luaL_optstring(L, 5, "sha256");
+    if (iterations < 1 || iterations > 5000000)
+        luaL_argerror(L, 3, "iterations out of range");
+    if (keyLen < 1 || keyLen > 4096)
+        luaL_argerror(L, 4, "key length out of range");
+    LPCWSTR bcryptAlg = BCRYPT_SHA256_ALGORITHM;
+    if (_stricmp(algName, "sha512") == 0)
+        bcryptAlg = BCRYPT_SHA512_ALGORITHM;
+    else if (_stricmp(algName, "sha1") == 0)
+        bcryptAlg = BCRYPT_SHA1_ALGORITHM;
+    else if (_stricmp(algName, "sha384") == 0)
+        bcryptAlg = BCRYPT_SHA384_ALGORITHM;
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, bcryptAlg, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)))
+        luaL_error(L, "failed to open hash algorithm");
+    std::vector<unsigned char> derived(static_cast<size_t>(keyLen));
+    const NTSTATUS status =
+        BCryptDeriveKeyPBKDF2(hAlg, reinterpret_cast<PUCHAR>(const_cast<char*>(pass)), static_cast<ULONG>(passLen),
+                              reinterpret_cast<PUCHAR>(const_cast<char*>(salt)), static_cast<ULONG>(saltLen),
+                              static_cast<ULONGLONG>(iterations), derived.data(), static_cast<ULONG>(keyLen), 0);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (!BCRYPT_SUCCESS(status))
+        luaL_error(L, "pbkdf2 failed");
+    static const char kHex[] = "0123456789abcdef";
+    std::string hexOut;
+    hexOut.resize(static_cast<size_t>(keyLen) * 2);
+    for (int i = 0; i < keyLen; ++i)
+    {
+        hexOut[static_cast<size_t>(i) * 2] = kHex[derived[i] >> 4];
+        hexOut[static_cast<size_t>(i) * 2 + 1] = kHex[derived[i] & 0x0F];
+    }
+    lua_pushlstring(L, hexOut.data(), hexOut.size());
+    return 1;
+}
+
+int base85encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char kAlpha[] =
+        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+    std::string out;
+    out.reserve(((len + 3) / 4) * 5);
+    for (size_t i = 0; i < len; i += 4)
+    {
+        uint32_t val = 0;
+        const size_t chunk = (len - i >= 4) ? 4 : (len - i);
+        for (size_t j = 0; j < chunk; ++j)
+            val = (val << 8) | static_cast<unsigned char>(data[i + j]);
+        for (size_t j = chunk; j < 4; ++j)
+            val <<= 8;
+        char encoded[5];
+        for (int k = 4; k >= 0; --k)
+        {
+            encoded[k] = kAlpha[val % 85];
+            val /= 85;
+        }
+        out.append(encoded, chunk + 1);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int base85decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char kAlpha[] =
+        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+    int rev[256];
+    for (int& v : rev)
+        v = -1;
+    for (int i = 0; i < 85; ++i)
+        rev[static_cast<unsigned char>(kAlpha[i])] = i;
+    std::string out;
+    out.reserve((len * 4) / 5);
+    size_t i = 0;
+    while (i < len)
+    {
+        uint32_t val = 0;
+        size_t count = 0;
+        while (count < 5 && i < len)
+        {
+            const unsigned char c = static_cast<unsigned char>(data[i++]);
+            if (c == ' ' || c == '\r' || c == '\n' || c == '\t')
+                continue;
+            const int d = rev[c];
+            if (d < 0)
+                luaL_error(L, "invalid base85 character");
+            val = val * 85 + static_cast<uint32_t>(d);
+            ++count;
+        }
+        if (count == 0)
+            break;
+        if (count == 1)
+            luaL_error(L, "invalid base85 length");
+        for (size_t j = count; j < 5; ++j)
+            val = val * 85 + 84;
+        for (size_t j = 0; j < count - 1; ++j)
+            out.push_back(static_cast<char>((val >> (24 - j * 8)) & 0xFF));
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int murmur3(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint32_t h = static_cast<uint32_t>(luaL_optinteger(L, 2, 0));
+    constexpr uint32_t c1 = 0xcc9e2d51u;
+    constexpr uint32_t c2 = 0x1b873593u;
+    auto rotl = [](uint32_t x, int r) -> uint32_t { return (x << r) | (x >> (32 - r)); };
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(data);
+    const size_t nblocks = len / 4;
+    for (size_t i = 0; i < nblocks; ++i)
+    {
+        const unsigned char* b = p + i * 4;
+        uint32_t k = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
+                     (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+        k *= c1;
+        k = rotl(k, 15);
+        k *= c2;
+        h ^= k;
+        h = rotl(h, 13);
+        h = h * 5 + 0xe6546b64u;
+    }
+    const unsigned char* tail = p + nblocks * 4;
+    uint32_t k1 = 0;
+    switch (len & 3)
+    {
+    case 3:
+        k1 ^= static_cast<uint32_t>(tail[2]) << 16;
+        [[fallthrough]];
+    case 2:
+        k1 ^= static_cast<uint32_t>(tail[1]) << 8;
+        [[fallthrough]];
+    case 1:
+        k1 ^= static_cast<uint32_t>(tail[0]);
+        k1 *= c1;
+        k1 = rotl(k1, 15);
+        k1 *= c2;
+        h ^= k1;
+    }
+    h ^= static_cast<uint32_t>(len);
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    h *= 0xc2b2ae35u;
+    h ^= h >> 16;
+    lua_pushnumber(L, static_cast<double>(h));
+    return 1;
+}
+
+int djb2(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint64_t h = 5381;
+    for (size_t i = 0; i < len; ++i)
+        h = ((h << 5) + h) + static_cast<unsigned char>(data[i]);
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    lua_pushlstring(L, buf, 16);
+    return 1;
+}
+
+int sdbm(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint64_t h = 0;
+    for (size_t i = 0; i < len; ++i)
+        h = static_cast<unsigned char>(data[i]) + (h << 6) + (h << 16) - h;
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    lua_pushlstring(L, buf, 16);
+    return 1;
+}
+
+int constanttimecompare(lua_State* L)
+{
+    size_t la = 0;
+    size_t lb = 0;
+    const char* a = luaL_checklstring(L, 1, &la);
+    const char* b = luaL_checklstring(L, 2, &lb);
+    unsigned char diff = la == lb ? 0 : 1;
+    const size_t maxLen = la > lb ? la : lb;
+    for (size_t i = 0; i < maxLen; ++i)
+    {
+        const unsigned char ca = i < la ? static_cast<unsigned char>(a[i]) : 0;
+        const unsigned char cb = i < lb ? static_cast<unsigned char>(b[i]) : 0;
+        diff |= static_cast<unsigned char>(ca ^ cb);
+    }
+    lua_pushboolean(L, diff == 0);
+    return 1;
+}
+
+int caesar(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    int shift = static_cast<int>(luaL_checkinteger(L, 2)) % 26;
+    if (shift < 0)
+        shift += 26;
+    std::string out(data, len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(out[i]);
+        if (c >= 'A' && c <= 'Z')
+            out[i] = static_cast<char>('A' + ((c - 'A' + shift) % 26));
+        else if (c >= 'a' && c <= 'z')
+            out[i] = static_cast<char>('a' + ((c - 'a' + shift) % 26));
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int rc4(lua_State* L)
+{
+    size_t dataLen = 0;
+    size_t keyLen = 0;
+    const char* data = luaL_checklstring(L, 1, &dataLen);
+    const char* key = luaL_checklstring(L, 2, &keyLen);
+    if (keyLen == 0)
+        luaL_argerror(L, 2, "key cannot be empty");
+    unsigned char S[256];
+    for (int i = 0; i < 256; ++i)
+        S[i] = static_cast<unsigned char>(i);
+    int j = 0;
+    for (int i = 0; i < 256; ++i)
+    {
+        j = (j + S[i] + static_cast<unsigned char>(key[i % keyLen])) & 255;
+        std::swap(S[i], S[j]);
+    }
+    std::string out(data, dataLen);
+    int i = 0;
+    j = 0;
+    for (size_t k = 0; k < dataLen; ++k)
+    {
+        i = (i + 1) & 255;
+        j = (j + S[i]) & 255;
+        std::swap(S[i], S[j]);
+        const unsigned char rnd = S[(S[i] + S[j]) & 255];
+        out[k] = static_cast<char>(static_cast<unsigned char>(out[k]) ^ rnd);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int siphash(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    const uint64_t k0 = static_cast<uint64_t>(luaL_optinteger(L, 2, 0));
+    const uint64_t k1 = static_cast<uint64_t>(luaL_optinteger(L, 3, 0));
+    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ k1;
+    auto rotl64 = [](uint64_t x, int b) -> uint64_t { return (x << b) | (x >> (64 - b)); };
+    auto sipround = [&]()
+    {
+        v0 += v1;
+        v1 = rotl64(v1, 13);
+        v1 ^= v0;
+        v0 = rotl64(v0, 32);
+        v2 += v3;
+        v3 = rotl64(v3, 16);
+        v3 ^= v2;
+        v0 += v3;
+        v3 = rotl64(v3, 21);
+        v3 ^= v0;
+        v2 += v1;
+        v1 = rotl64(v1, 17);
+        v1 ^= v2;
+        v2 = rotl64(v2, 32);
+    };
+    const unsigned char* in = reinterpret_cast<const unsigned char*>(data);
+    const unsigned char* end = in + (len - (len & 7));
+    for (; in != end; in += 8)
+    {
+        uint64_t m = 0;
+        for (int i = 0; i < 8; ++i)
+            m |= static_cast<uint64_t>(in[i]) << (8 * i);
+        v3 ^= m;
+        sipround();
+        sipround();
+        v0 ^= m;
+    }
+    uint64_t b = static_cast<uint64_t>(len) << 56;
+    switch (len & 7)
+    {
+    case 7:
+        b |= static_cast<uint64_t>(in[6]) << 48;
+        [[fallthrough]];
+    case 6:
+        b |= static_cast<uint64_t>(in[5]) << 40;
+        [[fallthrough]];
+    case 5:
+        b |= static_cast<uint64_t>(in[4]) << 32;
+        [[fallthrough]];
+    case 4:
+        b |= static_cast<uint64_t>(in[3]) << 24;
+        [[fallthrough]];
+    case 3:
+        b |= static_cast<uint64_t>(in[2]) << 16;
+        [[fallthrough]];
+    case 2:
+        b |= static_cast<uint64_t>(in[1]) << 8;
+        [[fallthrough]];
+    case 1:
+        b |= static_cast<uint64_t>(in[0]);
+    }
+    v3 ^= b;
+    sipround();
+    sipround();
+    v0 ^= b;
+    v2 ^= 0xff;
+    for (int i = 0; i < 4; ++i)
+        sipround();
+    const uint64_t outVal = v0 ^ v1 ^ v2 ^ v3;
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(outVal));
+    lua_pushlstring(L, buf, 16);
+    return 1;
+}
+
+int atbash(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    std::string out(data, len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(out[i]);
+        if (c >= 'A' && c <= 'Z')
+            out[i] = static_cast<char>('Z' - (c - 'A'));
+        else if (c >= 'a' && c <= 'z')
+            out[i] = static_cast<char>('z' - (c - 'a'));
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int binary_encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    std::string out;
+    out.resize(len * 8);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char b = static_cast<unsigned char>(data[i]);
+        for (int bit = 7; bit >= 0; --bit)
+            out[i * 8 + (7 - bit)] = ((b >> bit) & 1) ? '1' : '0';
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+int binary_decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    if (len % 8 != 0)
+        luaL_error(L, "invalid binary string length");
+    std::string out;
+    out.resize(len / 8);
+    for (size_t i = 0; i < len; i += 8)
+    {
+        unsigned char val = 0;
+        for (int b = 0; b < 8; ++b)
+        {
+            const char ch = data[i + b];
+            if (ch != '0' && ch != '1')
+                luaL_error(L, "invalid binary character");
+            val = static_cast<unsigned char>((val << 1) | (ch == '1' ? 1 : 0));
+        }
+        out[i / 8] = static_cast<char>(val);
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int fnv1a64(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i)
+    {
+        h ^= static_cast<unsigned char>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    char buf[17]{};
+    snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    lua_pushlstring(L, buf, 16);
+    return 1;
+}
+
+static int vigenere_codec(lua_State* L, bool decode)
+{
+    size_t len = 0, keyLen = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    const char* key = luaL_checklstring(L, 2, &keyLen);
+    std::string cleanKey;
+    cleanKey.reserve(keyLen);
+    for (size_t i = 0; i < keyLen; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(key[i]);
+        if (c >= 'A' && c <= 'Z')
+            cleanKey.push_back(static_cast<char>(c - 'A'));
+        else if (c >= 'a' && c <= 'z')
+            cleanKey.push_back(static_cast<char>(c - 'a'));
+    }
+    if (cleanKey.empty())
+        luaL_argerror(L, 2, "key must contain at least one letter");
+    std::string out(data, len);
+    size_t ki = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(out[i]);
+        int shift = static_cast<unsigned char>(cleanKey[ki % cleanKey.size()]);
+        if (decode)
+            shift = (26 - shift) % 26;
+        if (c >= 'A' && c <= 'Z')
+        {
+            out[i] = static_cast<char>('A' + ((c - 'A' + shift) % 26));
+            ++ki;
+        }
+        else if (c >= 'a' && c <= 'z')
+        {
+            out[i] = static_cast<char>('a' + ((c - 'a' + shift) % 26));
+            ++ki;
+        }
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int vigenere_encode(lua_State* L)
+{
+    return vigenere_codec(L, false);
+}
+static int vigenere_decode(lua_State* L)
+{
+    return vigenere_codec(L, true);
+}
+
+static int morse_encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char* kLetters[26] = {".-",   "-...", "-.-.", "-..",  ".",   "..-.", "--.",  "....", "..",
+                                       ".---", "-.-",  ".-..", "--",   "-.",  "---",  ".--.", "--.-", ".-.",
+                                       "...",  "-",    "..-",  "...-", ".--", "-..-", "-.--", "--.."};
+    static const char* kDigits[10] = {"-----", ".----", "..---", "...--", "....-",
+                                      ".....", "-....", "--...", "---..", "----."};
+    std::string out;
+    out.reserve(len * 4);
+    bool first = true;
+    for (size_t i = 0; i < len; ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(data[i]);
+        const char* code = nullptr;
+        if (c >= 'a' && c <= 'z')
+            code = kLetters[c - 'a'];
+        else if (c >= 'A' && c <= 'Z')
+            code = kLetters[c - 'A'];
+        else if (c >= '0' && c <= '9')
+            code = kDigits[c - '0'];
+        else if (c == ' ')
+            code = "/";
+        if (!code)
+            continue;
+        if (!first)
+            out.push_back(' ');
+        out.append(code);
+        first = false;
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int morse_decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    static const char* kLetters[26] = {".-",   "-...", "-.-.", "-..",  ".",   "..-.", "--.",  "....", "..",
+                                       ".---", "-.-",  ".-..", "--",   "-.",  "---",  ".--.", "--.-", ".-.",
+                                       "...",  "-",    "..-",  "...-", ".--", "-..-", "-.--", "--.."};
+    static const char* kDigits[10] = {"-----", ".----", "..---", "...--", "....-",
+                                      ".....", "-....", "--...", "---..", "----."};
+    std::string out;
+    size_t i = 0;
+    while (i < len)
+    {
+        while (i < len && data[i] == ' ')
+            ++i;
+        if (i >= len)
+            break;
+        size_t start = i;
+        while (i < len && data[i] != ' ')
+            ++i;
+        std::string_view tok(data + start, i - start);
+        if (tok == "/")
+        {
+            out.push_back(' ');
+            continue;
+        }
+        bool matched = false;
+        for (int idx = 0; idx < 26; ++idx)
+        {
+            if (tok == kLetters[idx])
+            {
+                out.push_back(static_cast<char>('A' + idx));
+                matched = true;
+                break;
+            }
+        }
+        if (!matched)
+        {
+            for (int idx = 0; idx < 10; ++idx)
+            {
+                if (tok == kDigits[idx])
+                {
+                    out.push_back(static_cast<char>('0' + idx));
+                    break;
+                }
+            }
+        }
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int railfence_encode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    int rails = luaL_optinteger(L, 2, 3);
+    if (rails < 2 || len <= 1)
+    {
+        lua_pushlstring(L, data, len);
+        return 1;
+    }
+    std::vector<std::string> rows(static_cast<size_t>(rails));
+    int r = 0;
+    int dir = 1;
+    for (size_t i = 0; i < len; ++i)
+    {
+        rows[static_cast<size_t>(r)].push_back(data[i]);
+        if (r == 0)
+            dir = 1;
+        else if (r == rails - 1)
+            dir = -1;
+        r += dir;
+    }
+    std::string out;
+    out.reserve(len);
+    for (const auto& row : rows)
+        out.append(row);
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int railfence_decode(lua_State* L)
+{
+    size_t len = 0;
+    const char* data = luaL_checklstring(L, 1, &len);
+    int rails = luaL_optinteger(L, 2, 3);
+    if (rails < 2 || len <= 1)
+    {
+        lua_pushlstring(L, data, len);
+        return 1;
+    }
+    std::vector<size_t> counts(static_cast<size_t>(rails), 0);
+    int r = 0;
+    int dir = 1;
+    for (size_t i = 0; i < len; ++i)
+    {
+        ++counts[static_cast<size_t>(r)];
+        if (r == 0)
+            dir = 1;
+        else if (r == rails - 1)
+            dir = -1;
+        r += dir;
+    }
+    std::vector<size_t> offsets(static_cast<size_t>(rails), 0);
+    for (int i = 1; i < rails; ++i)
+        offsets[static_cast<size_t>(i)] = offsets[static_cast<size_t>(i - 1)] + counts[static_cast<size_t>(i - 1)];
+    std::string out(len, '\0');
+    r = 0;
+    dir = 1;
+    for (size_t i = 0; i < len; ++i)
+    {
+        out[i] = data[offsets[static_cast<size_t>(r)]++];
+        if (r == 0)
+            dir = 1;
+        else if (r == rails - 1)
+            dir = -1;
+        r += dir;
+    }
+    lua_pushlstring(L, out.data(), out.size());
     return 1;
 }
 
@@ -1632,6 +2637,10 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("getfunctionbytecode"), getfunctionbytecode, funcnameinc++);
     Environment->make_global(L, ("base64encode"), base64encode, funcnameinc++);
     Environment->make_global(L, ("base64decode"), base64decode, funcnameinc++);
+    Environment->make_global(L, ("base32encode"), base32encode, funcnameinc++);
+    Environment->make_global(L, ("base32decode"), base32decode, funcnameinc++);
+    Environment->make_global(L, ("base85encode"), base85encode, funcnameinc++);
+    Environment->make_global(L, ("base85decode"), base85decode, funcnameinc++);
     Environment->make_global(L, ("base64_encode"), base64_encode, funcnameinc++);
     Environment->make_global(L, ("base64_decode"), base64_decode, funcnameinc++);
     Environment->make_global(L, ("lz4compress"), lz4compress, funcnameinc++);
@@ -1713,6 +2722,86 @@ void register_lib(lua_State* L)
     Environment->make_table_function(L, ("urlencode"), urlencode, funcnameinc++);
     Environment->make_table_function(L, ("urldecode"), urldecode, funcnameinc++);
     Environment->make_table_function(L, ("crc32"), crc32, funcnameinc++);
+    Environment->make_table_function(L, ("base32encode"), base32encode, funcnameinc++);
+    Environment->make_table_function(L, ("base32decode"), base32decode, funcnameinc++);
+    Environment->make_table_function(L, ("rot13"), rot13, funcnameinc++);
+    Environment->make_table_function(L, ("xor"), xor_bytes, funcnameinc++);
+    Environment->make_table_function(L, ("fnv1a"), fnv1a, funcnameinc++);
+    Environment->make_table_function(L, ("adler32"), adler32, funcnameinc++);
+    Environment->make_table_function(L, ("xxhash32"), xxhash32, funcnameinc++);
+    Environment->make_table_function(L, ("uuid"), uuid_v4, funcnameinc++);
+    Environment->make_table_function(L, ("guid"), uuid_v4, funcnameinc++);
+    Environment->make_table_function(L, ("pbkdf2"), pbkdf2, funcnameinc++);
+    Environment->make_table_function(L, ("base85encode"), base85encode, funcnameinc++);
+    Environment->make_table_function(L, ("base85decode"), base85decode, funcnameinc++);
+    Environment->make_table_function(L, ("murmur3"), murmur3, funcnameinc++);
+    Environment->make_table_function(L, ("djb2"), djb2, funcnameinc++);
+    Environment->make_table_function(L, ("sdbm"), sdbm, funcnameinc++);
+    Environment->make_table_function(L, ("constanttimecompare"), constanttimecompare, funcnameinc++);
+    Environment->make_table_function(L, ("timing_safe_equal"), constanttimecompare, funcnameinc++);
+    Environment->make_table_function(L, ("caesar"), caesar, funcnameinc++);
+    Environment->make_table_function(L, ("rc4"), rc4, funcnameinc++);
+    Environment->make_table_function(L, ("siphash"), siphash, funcnameinc++);
+    Environment->make_table_function(L, ("sha1"), sha1_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha256"), sha256_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha384"), sha384_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha512"), sha512_fn, funcnameinc++);
+    Environment->make_table_function(L, ("md5"), md5_fn, funcnameinc++);
+    Environment->make_table_function(L, ("hmac_sha256"), hmac_sha256_fn, funcnameinc++);
+    Environment->make_table_function(L, ("hmac_sha512"), hmac_sha512_fn, funcnameinc++);
+    Environment->make_table_function(L, ("crc16"), crc16, funcnameinc++);
+    Environment->make_table_function(L, ("luhn"), luhn_check, funcnameinc++);
+    Environment->make_table_function(L, ("atbash"), atbash, funcnameinc++);
+    Environment->make_table_function(L, ("fnv1a64"), fnv1a64, funcnameinc++);
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), vigenere_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), vigenere_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("vigenere"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), morse_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), morse_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("morse"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), railfence_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), railfence_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("railfence"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), binary_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), binary_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("binary"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), rle_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), rle_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("rle"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), base85encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), base85decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("base85"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), base32encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), base32decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("base32"));
 
     lua_newtable(L);
     lua_setreadonly(L, -1, false);
@@ -1741,6 +2830,86 @@ void register_lib(lua_State* L)
     Environment->make_table_function(L, ("urlencode"), urlencode, funcnameinc++);
     Environment->make_table_function(L, ("urldecode"), urldecode, funcnameinc++);
     Environment->make_table_function(L, ("crc32"), crc32, funcnameinc++);
+    Environment->make_table_function(L, ("base32encode"), base32encode, funcnameinc++);
+    Environment->make_table_function(L, ("base32decode"), base32decode, funcnameinc++);
+    Environment->make_table_function(L, ("rot13"), rot13, funcnameinc++);
+    Environment->make_table_function(L, ("xor"), xor_bytes, funcnameinc++);
+    Environment->make_table_function(L, ("fnv1a"), fnv1a, funcnameinc++);
+    Environment->make_table_function(L, ("adler32"), adler32, funcnameinc++);
+    Environment->make_table_function(L, ("xxhash32"), xxhash32, funcnameinc++);
+    Environment->make_table_function(L, ("uuid"), uuid_v4, funcnameinc++);
+    Environment->make_table_function(L, ("guid"), uuid_v4, funcnameinc++);
+    Environment->make_table_function(L, ("pbkdf2"), pbkdf2, funcnameinc++);
+    Environment->make_table_function(L, ("base85encode"), base85encode, funcnameinc++);
+    Environment->make_table_function(L, ("base85decode"), base85decode, funcnameinc++);
+    Environment->make_table_function(L, ("murmur3"), murmur3, funcnameinc++);
+    Environment->make_table_function(L, ("djb2"), djb2, funcnameinc++);
+    Environment->make_table_function(L, ("sdbm"), sdbm, funcnameinc++);
+    Environment->make_table_function(L, ("constanttimecompare"), constanttimecompare, funcnameinc++);
+    Environment->make_table_function(L, ("timing_safe_equal"), constanttimecompare, funcnameinc++);
+    Environment->make_table_function(L, ("caesar"), caesar, funcnameinc++);
+    Environment->make_table_function(L, ("rc4"), rc4, funcnameinc++);
+    Environment->make_table_function(L, ("siphash"), siphash, funcnameinc++);
+    Environment->make_table_function(L, ("sha1"), sha1_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha256"), sha256_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha384"), sha384_fn, funcnameinc++);
+    Environment->make_table_function(L, ("sha512"), sha512_fn, funcnameinc++);
+    Environment->make_table_function(L, ("md5"), md5_fn, funcnameinc++);
+    Environment->make_table_function(L, ("hmac_sha256"), hmac_sha256_fn, funcnameinc++);
+    Environment->make_table_function(L, ("hmac_sha512"), hmac_sha512_fn, funcnameinc++);
+    Environment->make_table_function(L, ("crc16"), crc16, funcnameinc++);
+    Environment->make_table_function(L, ("luhn"), luhn_check, funcnameinc++);
+    Environment->make_table_function(L, ("atbash"), atbash, funcnameinc++);
+    Environment->make_table_function(L, ("fnv1a64"), fnv1a64, funcnameinc++);
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), vigenere_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), vigenere_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("vigenere"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), morse_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), morse_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("morse"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), railfence_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), railfence_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("railfence"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), binary_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), binary_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("binary"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), rle_encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), rle_decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("rle"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), base85encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), base85decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("base85"));
+
+    lua_newtable(L);
+    lua_setreadonly(L, -1, false);
+    Environment->make_table_function(L, ("encode"), base32encode, funcnameinc++);
+    Environment->make_table_function(L, ("decode"), base32decode, funcnameinc++);
+    lua_setreadonly(L, -1, true);
+    lua_setfield(L, -2, ("base32"));
 
     lua_newtable(L);
     lua_setreadonly(L, -1, false);

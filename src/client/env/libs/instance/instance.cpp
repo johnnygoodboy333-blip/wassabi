@@ -863,6 +863,66 @@ int Instance::getinstancesbyclass(lua_State* L)
     return 1;
 }
 
+int getservice(lua_State* L)
+{
+    const char* name = luaL_checkstring(L, 1);
+    lua_getglobal(L, "game");
+    if (!lua_isuserdata(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_getfield(L, -1, "GetService");
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 2);
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushvalue(L, -2);
+    lua_pushstring(L, name);
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK)
+    {
+        lua_pop(L, 2);
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_remove(L, -2);
+    return 1;
+}
+
+int getinstancesbytag(lua_State* L)
+{
+    const char* tag = luaL_checkstring(L, 1);
+    lua_getglobal(L, "game");
+    if (!lua_isuserdata(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        return 1;
+    }
+    lua_getfield(L, -1, "GetService");
+    lua_pushvalue(L, -2);
+    lua_pushstring(L, "CollectionService");
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK || !lua_isuserdata(L, -1))
+    {
+        lua_settop(L, 1);
+        lua_newtable(L);
+        return 1;
+    }
+    lua_getfield(L, -1, "GetTagged");
+    lua_pushvalue(L, -2);
+    lua_pushstring(L, tag);
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK || !lua_istable(L, -1))
+    {
+        lua_settop(L, 1);
+        lua_newtable(L);
+        return 1;
+    }
+    return 1;
+}
+
 void Instance::register_lib(lua_State* L)
 {
     if (!L)
@@ -881,4 +941,7 @@ void Instance::register_lib(lua_State* L)
     Environment->make_global(L, ("getsimulationradius"), Instance::getsimulationradius, Instance::funcnameinc++);
     Environment->make_global(L, ("setsimulationradius"), Instance::setsimulationradius, Instance::funcnameinc++);
     Environment->make_global(L, ("getinstancecache"), Instance::getinstancecache, Instance::funcnameinc++);
+    Environment->make_global(L, ("getservice"), getservice, Instance::funcnameinc++);
+    Environment->make_global(L, ("getinstancesbytag"), getinstancesbytag, Instance::funcnameinc++);
+    Environment->make_global(L, ("get_instances_by_tag"), getinstancesbytag, Instance::funcnameinc++);
 }

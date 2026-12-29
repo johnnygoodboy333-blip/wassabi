@@ -3219,6 +3219,642 @@ int is_luau(lua_State* L)
     return 1;
 }
 
+static int getosinfo(lua_State* L)
+{
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    lua_newtable(L);
+    lua_pushstring(L, "Windows");
+    lua_setfield(L, -2, "os");
+    lua_pushstring(L, si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? "x64" : "x86");
+    lua_setfield(L, -2, "arch");
+    lua_pushinteger(L, static_cast<int>(si.dwNumberOfProcessors));
+    lua_setfield(L, -2, "threads");
+    return 1;
+}
+
+static int getuptime(lua_State* L)
+{
+    static const ULONGLONG s_startMs = GetTickCount64();
+    const double sec = static_cast<double>(GetTickCount64() - s_startMs) / 1000.0;
+    lua_pushnumber(L, sec);
+    return 1;
+}
+
+static int getmemoryusage(lua_State* L)
+{
+    const int kb = lua_gc(L, LUA_GCCOUNT, 0);
+    const int rem = lua_gc(L, LUA_GCCOUNTB, 0);
+    lua_newtable(L);
+    lua_pushnumber(L, static_cast<double>(kb) + static_cast<double>(rem) / 1024.0);
+    lua_setfield(L, -2, "lua_kb");
+    return 1;
+}
+
+static int getscreenresolution(lua_State* L)
+{
+    lua_pushinteger(L, GetSystemMetrics(SM_CXSCREEN));
+    lua_pushinteger(L, GetSystemMetrics(SM_CYSCREEN));
+    return 2;
+}
+
+static int getmonotonictime(lua_State* L)
+{
+    LARGE_INTEGER freq{};
+    LARGE_INTEGER now{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    const double sec = freq.QuadPart > 0 ? static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart) : 0.0;
+    lua_pushnumber(L, sec);
+    return 1;
+}
+
+static int formatbytes(lua_State* L)
+{
+    double bytes = luaL_checknumber(L, 1);
+    if (bytes < 0)
+        bytes = 0;
+    static const char* const kUnits[] = {"B", "KB", "MB", "GB", "TB"};
+    int unit = 0;
+    while (bytes >= 1024.0 && unit < 4)
+    {
+        bytes /= 1024.0;
+        ++unit;
+    }
+    char buf[64];
+    if (unit == 0)
+        std::snprintf(buf, sizeof(buf), "%.0f B", bytes);
+    else
+        std::snprintf(buf, sizeof(buf), "%.2f %s", bytes, kUnits[unit]);
+    lua_pushstring(L, buf);
+    return 1;
+}
+
+static int formatduration(lua_State* L)
+{
+    long long total = static_cast<long long>(luaL_checknumber(L, 1));
+    if (total < 0)
+        total = 0;
+    const long long h = total / 3600;
+    const long long m = (total % 3600) / 60;
+    const long long s = total % 60;
+    char buf[64];
+    if (h > 0)
+        std::snprintf(buf, sizeof(buf), "%lldh %02lldm %02llds", h, m, s);
+    else if (m > 0)
+        std::snprintf(buf, sizeof(buf), "%lldm %02llds", m, s);
+    else
+        std::snprintf(buf, sizeof(buf), "%llds", s);
+    lua_pushstring(L, buf);
+    return 1;
+}
+
+static void DeepCloneImpl(lua_State* L, int srcIdx, int seenIdx)
+{
+    srcIdx = lua_absindex(L, srcIdx);
+    if (!lua_istable(L, srcIdx))
+    {
+        lua_pushvalue(L, srcIdx);
+        return;
+    }
+    lua_pushvalue(L, srcIdx);
+    lua_rawget(L, seenIdx);
+    if (!lua_isnil(L, -1))
+        return;
+    lua_pop(L, 1);
+    lua_newtable(L);
+    const int dstIdx = lua_gettop(L);
+    lua_pushvalue(L, srcIdx);
+    lua_pushvalue(L, dstIdx);
+    lua_rawset(L, seenIdx);
+    lua_pushnil(L);
+    while (lua_next(L, srcIdx) != 0)
+    {
+        DeepCloneImpl(L, -2, seenIdx);
+        DeepCloneImpl(L, -2, seenIdx);
+        lua_rawset(L, dstIdx);
+        lua_pop(L, 1);
+    }
+    if (lua_getmetatable(L, srcIdx))
+        lua_setmetatable(L, dstIdx);
+}
+
+static int deepclone(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    if (!lua_istable(L, 1))
+    {
+        lua_pushvalue(L, 1);
+        return 1;
+    }
+    lua_newtable(L);
+    const int seenIdx = lua_gettop(L);
+    DeepCloneImpl(L, 1, seenIdx);
+    return 1;
+}
+
+static void DeepFreezeImpl(lua_State* L, int tblIdx, int seenIdx)
+{
+    tblIdx = lua_absindex(L, tblIdx);
+    if (!lua_istable(L, tblIdx))
+        return;
+    lua_pushvalue(L, tblIdx);
+    lua_rawget(L, seenIdx);
+    if (!lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return;
+    }
+    lua_pop(L, 1);
+    lua_pushvalue(L, tblIdx);
+    lua_pushboolean(L, 1);
+    lua_rawset(L, seenIdx);
+    lua_pushnil(L);
+    while (lua_next(L, tblIdx) != 0)
+    {
+        if (lua_istable(L, -1))
+            DeepFreezeImpl(L, -1, seenIdx);
+        lua_pop(L, 1);
+    }
+    lua_setreadonly(L, tblIdx, 1);
+}
+
+static int deepfreeze(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    const int seenIdx = lua_gettop(L);
+    DeepFreezeImpl(L, 1, seenIdx);
+    lua_pop(L, 1);
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
+static int tableinvert(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        if (!lua_isnil(L, -1))
+        {
+            lua_pushvalue(L, -1);
+            lua_pushvalue(L, -3);
+            lua_rawset(L, -5);
+        }
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+static int tableisarray(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        ++count;
+        if (!lua_isnumber(L, -2))
+        {
+            lua_pop(L, 2);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        double k = lua_tonumber(L, -2);
+        if (k < 1 || k > len || k != static_cast<int>(k))
+        {
+            lua_pop(L, 2);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushboolean(L, count == len);
+    return 1;
+}
+
+static int tablecontains(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checkany(L, 2);
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        if (lua_equal(L, -1, 2))
+        {
+            lua_pop(L, 2);
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+static int tablefind(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checkany(L, 2);
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        if (lua_equal(L, -1, 2))
+        {
+            lua_pop(L, 1);
+            return 1;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+static void TableFlattenImpl(lua_State* L, int tblIdx, int outIdx, int& outPos, int depth)
+{
+    if (depth > 32)
+        return;
+    const int n = lua_objlen(L, tblIdx);
+    for (int i = 1; i <= n; ++i)
+    {
+        lua_rawgeti(L, tblIdx, i);
+        if (lua_istable(L, -1) && depth < 32)
+        {
+            const int subIdx = lua_gettop(L);
+            TableFlattenImpl(L, subIdx, outIdx, outPos, depth + 1);
+            lua_pop(L, 1);
+        }
+        else
+        {
+            lua_rawseti(L, outIdx, ++outPos);
+        }
+    }
+}
+
+static int tableflatten(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    int outPos = 0;
+    TableFlattenImpl(L, 1, outIdx, outPos, 0);
+    return 1;
+}
+
+static int tableunique(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    lua_newtable(L);
+    const int seenIdx = lua_gettop(L);
+    const int n = lua_objlen(L, 1);
+    int outPos = 0;
+    for (int i = 1; i <= n; ++i)
+    {
+        lua_rawgeti(L, 1, i);
+        if (!lua_isnil(L, -1))
+        {
+            lua_pushvalue(L, -1);
+            lua_rawget(L, seenIdx);
+            const bool seen = !lua_isnil(L, -1);
+            lua_pop(L, 1);
+            if (!seen)
+            {
+                lua_pushvalue(L, -1);
+                lua_pushboolean(L, 1);
+                lua_rawset(L, seenIdx);
+                lua_rawseti(L, outIdx, ++outPos);
+                continue;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    return 1;
+}
+
+static int tablechunk(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const int size = luaL_checkinteger(L, 2);
+    if (size < 1)
+        luaL_argerror(L, 2, "chunk size must be >= 1");
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    const int n = lua_objlen(L, 1);
+    int chunkPos = 0;
+    for (int i = 1; i <= n; i += size)
+    {
+        lua_newtable(L);
+        const int subIdx = lua_gettop(L);
+        int subPos = 0;
+        for (int j = i; j < i + size && j <= n; ++j)
+        {
+            lua_rawgeti(L, 1, j);
+            lua_rawseti(L, subIdx, ++subPos);
+        }
+        lua_rawseti(L, outIdx, ++chunkPos);
+    }
+    return 1;
+}
+
+static int strtrim(lua_State* L)
+{
+    size_t len = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    size_t start = 0;
+    while (start < len && std::isspace(static_cast<unsigned char>(s[start])))
+        ++start;
+    size_t end = len;
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
+        --end;
+    lua_pushlstring(L, s + start, end - start);
+    return 1;
+}
+
+static int strsplit(lua_State* L)
+{
+    size_t len = 0, sepLen = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    const char* sep = luaL_optlstring(L, 2, ",", &sepLen);
+    lua_newtable(L);
+    const std::string_view sv(s, len);
+    const std::string_view sepv(sep, sepLen);
+    int idx = 0;
+    if (sepv.empty())
+    {
+        for (size_t i = 0; i < len; ++i)
+        {
+            lua_pushlstring(L, s + i, 1);
+            lua_rawseti(L, -2, ++idx);
+        }
+        return 1;
+    }
+    size_t pos = 0;
+    for (;;)
+    {
+        const size_t found = sv.find(sepv, pos);
+        if (found == std::string_view::npos)
+        {
+            lua_pushlstring(L, sv.data() + pos, sv.size() - pos);
+            lua_rawseti(L, -2, ++idx);
+            break;
+        }
+        lua_pushlstring(L, sv.data() + pos, found - pos);
+        lua_rawseti(L, -2, ++idx);
+        pos = found + sepv.size();
+    }
+    return 1;
+}
+
+static int strstartswith(lua_State* L)
+{
+    size_t len = 0, pfxLen = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    const char* pfx = luaL_checklstring(L, 2, &pfxLen);
+    lua_pushboolean(L, len >= pfxLen && std::memcmp(s, pfx, pfxLen) == 0);
+    return 1;
+}
+
+static int strendswith(lua_State* L)
+{
+    size_t len = 0, sfxLen = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    const char* sfx = luaL_checklstring(L, 2, &sfxLen);
+    lua_pushboolean(L, len >= sfxLen && std::memcmp(s + (len - sfxLen), sfx, sfxLen) == 0);
+    return 1;
+}
+
+static int strreplace(lua_State* L)
+{
+    size_t len = 0, fromLen = 0, toLen = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    const char* from = luaL_checklstring(L, 2, &fromLen);
+    const char* to = luaL_checklstring(L, 3, &toLen);
+    if (fromLen == 0)
+    {
+        lua_pushlstring(L, s, len);
+        return 1;
+    }
+    const std::string_view sv(s, len);
+    const std::string_view fromv(from, fromLen);
+    std::string out;
+    out.reserve(len);
+    size_t pos = 0;
+    while (pos < sv.size())
+    {
+        const size_t found = sv.find(fromv, pos);
+        if (found == std::string_view::npos)
+        {
+            out.append(sv.substr(pos));
+            break;
+        }
+        out.append(sv.substr(pos, found - pos));
+        out.append(to, toLen);
+        pos = found + fromLen;
+    }
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+static int gettimezone(lua_State* L)
+{
+    TIME_ZONE_INFORMATION tzi{};
+    GetTimeZoneInformation(&tzi);
+    char name[64]{};
+    WideCharToMultiByte(CP_UTF8, 0, tzi.StandardName, -1, name, sizeof(name), nullptr, nullptr);
+    lua_newtable(L);
+    lua_pushstring(L, name);
+    lua_setfield(L, -2, "name");
+    lua_pushinteger(L, -static_cast<int>(tzi.Bias));
+    lua_setfield(L, -2, "utc_offset_minutes");
+    return 1;
+}
+
+static int getcpucount(lua_State* L)
+{
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    lua_pushinteger(L, static_cast<int>(si.dwNumberOfProcessors));
+    return 1;
+}
+
+static int getmonitorcount(lua_State* L)
+{
+    lua_pushinteger(L, GetSystemMetrics(SM_CMONITORS));
+    return 1;
+}
+
+static int getprocessuptime(lua_State* L)
+{
+    FILETIME createTime{}, exitTime{}, kernelTime{}, userTime{}, nowTime{};
+    if (!GetProcessTimes(GetCurrentProcess(), &createTime, &exitTime, &kernelTime, &userTime))
+    {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+    GetSystemTimeAsFileTime(&nowTime);
+    ULARGE_INTEGER c{}, n{};
+    c.LowPart = createTime.dwLowDateTime;
+    c.HighPart = createTime.dwHighDateTime;
+    n.LowPart = nowTime.dwLowDateTime;
+    n.HighPart = nowTime.dwHighDateTime;
+    const double sec = (n.QuadPart >= c.QuadPart) ? static_cast<double>(n.QuadPart - c.QuadPart) / 10000000.0 : 0.0;
+    lua_pushnumber(L, sec);
+    return 1;
+}
+
+static bool DeepEqualImpl(lua_State* L, int idxA, int idxB, int seenIdx)
+{
+    idxA = lua_absindex(L, idxA);
+    idxB = lua_absindex(L, idxB);
+    if (lua_rawequal(L, idxA, idxB))
+        return true;
+    const int ta = lua_type(L, idxA);
+    const int tb = lua_type(L, idxB);
+    if (ta != tb)
+        return false;
+    if (ta != LUA_TTABLE)
+        return lua_equal(L, idxA, idxB) != 0;
+    lua_pushvalue(L, idxA);
+    lua_rawget(L, seenIdx);
+    if (!lua_isnil(L, -1))
+    {
+        const bool same = lua_rawequal(L, -1, idxB) != 0;
+        lua_pop(L, 1);
+        return same;
+    }
+    lua_pop(L, 1);
+    lua_pushvalue(L, idxA);
+    lua_pushvalue(L, idxB);
+    lua_rawset(L, seenIdx);
+    lua_pushnil(L);
+    while (lua_next(L, idxA) != 0)
+    {
+        lua_pushvalue(L, -2);
+        lua_rawget(L, idxB);
+        if (lua_isnil(L, -1) || !DeepEqualImpl(L, -2, -1, seenIdx))
+        {
+            lua_pop(L, 3);
+            return false;
+        }
+        lua_pop(L, 2);
+    }
+    lua_pushnil(L);
+    while (lua_next(L, idxB) != 0)
+    {
+        lua_pushvalue(L, -2);
+        lua_rawget(L, idxA);
+        const bool missing = lua_isnil(L, -1);
+        lua_pop(L, 2);
+        if (missing)
+        {
+            lua_pop(L, 1);
+            return false;
+        }
+    }
+    return true;
+}
+
+static int deepequal(lua_State* L)
+{
+    luaL_checkany(L, 1);
+    luaL_checkany(L, 2);
+    lua_newtable(L);
+    const int seenIdx = lua_gettop(L);
+    const bool eq = DeepEqualImpl(L, 1, 2, seenIdx);
+    lua_pop(L, 1);
+    lua_pushboolean(L, eq);
+    return 1;
+}
+
+static int tablekeys(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    int idx = 1;
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        lua_pop(L, 1);
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, outIdx, idx++);
+    }
+    return 1;
+}
+
+static int tablevalues(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_newtable(L);
+    const int outIdx = lua_gettop(L);
+    int idx = 1;
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        lua_rawseti(L, outIdx, idx++);
+    }
+    return 1;
+}
+
+static int tablecount(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0)
+    {
+        ++count;
+        lua_pop(L, 1);
+    }
+    lua_pushinteger(L, count);
+    return 1;
+}
+
+static void TableMergeImpl(lua_State* L, int dstIdx, int srcIdx, bool overwrite)
+{
+    dstIdx = lua_absindex(L, dstIdx);
+    srcIdx = lua_absindex(L, srcIdx);
+    lua_pushnil(L);
+    while (lua_next(L, srcIdx) != 0)
+    {
+        lua_pushvalue(L, -2);
+        lua_rawget(L, dstIdx);
+        if (lua_istable(L, -1) && lua_istable(L, -2))
+        {
+            TableMergeImpl(L, -1, -2, overwrite);
+            lua_pop(L, 2);
+        }
+        else if (overwrite || lua_isnil(L, -1))
+        {
+            lua_pop(L, 1);
+            lua_pushvalue(L, -2);
+            lua_pushvalue(L, -2);
+            lua_rawset(L, dstIdx);
+            lua_pop(L, 1);
+        }
+        else
+        {
+            lua_pop(L, 2);
+        }
+    }
+}
+
+static int tablemerge(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const bool overwrite = lua_gettop(L) < 3 || lua_toboolean(L, 3) != 0;
+    TableMergeImpl(L, 1, 2, overwrite);
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
 void register_lib(lua_State* L)
 {
     Environment->make_global(L, ("getgenv"), getgenv, Miscellaneous::funcnameinc++);
@@ -3354,6 +3990,36 @@ void register_lib(lua_State* L)
 
     Environment->make_global(L, ("getobjectreferences"), getobjectreferences, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getfunctionreferences"), getfunctionreferences, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getosinfo"), getosinfo, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getuptime"), getuptime, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getmemoryusage"), getmemoryusage, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getscreenresolution"), getscreenresolution, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getmonotonictime"), getmonotonictime, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("formatbytes"), formatbytes, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("formatduration"), formatduration, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("deepclone"), deepclone, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("deepfreeze"), deepfreeze, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("gettimezone"), gettimezone, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getcpucount"), getcpucount, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getmonitorcount"), getmonitorcount, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getprocessuptime"), getprocessuptime, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("deepequal"), deepequal, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablekeys"), tablekeys, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablevalues"), tablevalues, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablecount"), tablecount, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablemerge"), tablemerge, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tableinvert"), tableinvert, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tableisarray"), tableisarray, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablecontains"), tablecontains, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablefind"), tablefind, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tableflatten"), tableflatten, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tableunique"), tableunique, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("tablechunk"), tablechunk, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("strtrim"), strtrim, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("strsplit"), strsplit, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("strstartswith"), strstartswith, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("strendswith"), strendswith, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("strreplace"), strreplace, Miscellaneous::funcnameinc++);
     RegisterMessageBoxGlobal(L);
 }
 

@@ -2069,7 +2069,7 @@ int loadstring(lua_State* L)
     if (Execution::TryGetCachedBytecode(Source, CachedBytecode))
         return FinishLoadstring(L, CachedBytecode, ChunkName.c_str());
 
-    if (sourceLen >= 16384 && lua_isyieldable(L))
+    if (sourceLen >= 65536 && lua_isyieldable(L))
     {
         return Yielding::YieldExecution(
             L,

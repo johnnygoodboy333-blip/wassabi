@@ -1722,6 +1722,137 @@ static int debug_loadmodule(lua_State* L)
     return 1;
 }
 
+static int debug_getclosure(lua_State* L)
+{
+    const int level = static_cast<int>(luaL_optinteger(L, 1, 1));
+    lua_Debug ar{};
+    if (!lua_getinfo(L, level, "f", &ar) || lua_isnil(L, -1))
+    {
+        if (lua_isnil(L, -1))
+            lua_pop(L, 1);
+        lua_pushnil(L);
+        return 1;
+    }
+    return 1;
+}
+
+static int debug_getupvaluecount(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    lua_pushinteger(L, cl ? cl->nupvalues : 0);
+    return 1;
+}
+
+static int debug_getconstantcount(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    if (!cl || cl->isC || !cl->l.p)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    lua_pushinteger(L, cl->l.p->sizek);
+    return 1;
+}
+
+static int debug_getprotocount(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    if (!cl || cl->isC || !cl->l.p)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    lua_pushinteger(L, cl->l.p->sizep);
+    return 1;
+}
+
+static int debug_getupvalueid(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    const int idx = luaL_checkinteger(L, 2);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    if (!cl || idx < 1 || idx > cl->nupvalues)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+    const TValue* uv = cl->isC ? &cl->c.upvals[idx - 1] : &cl->l.uprefs[idx - 1];
+    lua_pushlightuserdata(L, const_cast<TValue*>(uv));
+    return 1;
+}
+
+static int debug_getstacksize(lua_State* L)
+{
+    lua_State* th = lua_isthread(L, 1) ? lua_tothread(L, 1) : L;
+    if (!th || !th->ci || !th->base_ci)
+    {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    lua_pushinteger(L, static_cast<int>(th->ci - th->base_ci));
+    return 1;
+}
+
+static int debug_isrunning(lua_State* L)
+{
+    lua_State* th = lua_isthread(L, 1) ? lua_tothread(L, 1) : L;
+    lua_pushboolean(L, th != nullptr && th == L);
+    return 1;
+}
+
+static int debug_getconstanttypes(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    lua_newtable(L);
+    if (!cl || cl->isC || !cl->l.p)
+        return 1;
+    Proto* p = cl->l.p;
+    for (int i = 0; i < p->sizek; ++i)
+    {
+        lua_pushstring(L, lua_typename(L, p->k[i].tt));
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+static int debug_getprotoname(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    if (!cl)
+    {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    if (cl->isC)
+    {
+        lua_pushstring(L, (cl->c.debugname && cl->c.debugname->data) ? cl->c.debugname->data : "");
+        return 1;
+    }
+    Proto* p = cl->l.p;
+    lua_pushstring(L, (p && p->debugname && p->debugname->data) ? p->debugname->data : "");
+    return 1;
+}
+
+static int debug_getprotosource(lua_State* L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    Closure* cl = clvalue(luaA_toobject(L, 1));
+    if (!cl || cl->isC || !cl->l.p)
+    {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    Proto* p = cl->l.p;
+    lua_pushstring(L, (p->source && p->source->data) ? p->source->data : "");
+    return 1;
+}
+
 static void register_if_missing(lua_State* L, int tableIdx, const char* name, lua_CFunction fn, int id)
 {
     lua_getfield(L, tableIdx, name);
@@ -1816,6 +1947,18 @@ void debug_library::initialize(lua_State* L)
     Debug::register_if_missing(L, newDebugIdx, ("tracerefs"), Debug::debug_tracerefs, Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("dumprefs"), Debug::debug_dumprefs, Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("loadmodule"), Debug::debug_loadmodule, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getclosure"), Debug::debug_getclosure, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getupvaluecount"), Debug::debug_getupvaluecount, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getconstantcount"), Debug::debug_getconstantcount,
+                               Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getprotocount"), Debug::debug_getprotocount, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getupvalueid"), Debug::debug_getupvalueid, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getstacksize"), Debug::debug_getstacksize, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("isrunning"), Debug::debug_isrunning, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getconstanttypes"), Debug::debug_getconstanttypes,
+                               Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getprotoname"), Debug::debug_getprotoname, Debug::funcnameinc++);
+    Debug::register_if_missing(L, newDebugIdx, ("getprotosource"), Debug::debug_getprotosource, Debug::funcnameinc++);
     lua_setreadonly(L, -1, true);
     lua_setglobal(L, ("debug"));
 }

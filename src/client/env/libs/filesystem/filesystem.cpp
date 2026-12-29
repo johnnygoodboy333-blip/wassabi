@@ -67,9 +67,19 @@ bool ResolvePath(lua_State* L, int idx, wchar_t* out, DWORD outSize, const char*
         wcscpy_s(out, outSize, root);
         return true;
     }
+    if (std::memchr(raw, '\0', len) != nullptr)
+    {
+        *err = ("Invalid path");
+        return false;
+    }
 
     wchar_t rel[MAX_PATH_W] = {};
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw, (int)len, rel, MAX_PATH_W) <= 0)
+    {
+        *err = ("Invalid path");
+        return false;
+    }
+    if (wcschr(rel, L':') != nullptr)
     {
         *err = ("Invalid path");
         return false;
@@ -101,6 +111,20 @@ bool ResolvePath(lua_State* L, int idx, wchar_t* out, DWORD outSize, const char*
                 }
             }
             if (!meaningful)
+            {
+                *err = ("Invalid path");
+                return false;
+            }
+            const wchar_t* dot = wcschr(segment, L'.');
+            size_t stemLen = dot ? static_cast<size_t>(dot - segment) : wcslen(segment);
+            while (stemLen > 0 && segment[stemLen - 1] == L' ')
+                --stemLen;
+            auto eqStem = [&](const wchar_t* name)
+            { return wcslen(name) == stemLen && _wcsnicmp(segment, name, stemLen) == 0; };
+            if (eqStem(L"CON") || eqStem(L"PRN") || eqStem(L"AUX") || eqStem(L"NUL") || eqStem(L"CONIN$") ||
+                eqStem(L"CONOUT$") ||
+                (stemLen == 4 && ((_wcsnicmp(segment, L"COM", 3) == 0 || _wcsnicmp(segment, L"LPT", 3) == 0) &&
+                                  segment[3] >= L'1' && segment[3] <= L'9')))
             {
                 *err = ("Invalid path");
                 return false;
@@ -1222,6 +1246,384 @@ int writecustomasset(lua_State* L)
     return PublishCustomAsset(L, path);
 }
 
+static int getfilemodified(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad))
+        return Err(L, ("File does not exist"));
+    ULARGE_INTEGER uli{};
+    uli.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    const double unixSec = static_cast<double>((uli.QuadPart - 116444736000000000ULL) / 10000000ULL);
+    lua_pushnumber(L, unixSec);
+    return 1;
+}
+
+static int ensurefolder(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    std::error_code ec;
+    std::filesystem::create_directories(path, ec);
+    if (ec)
+        return Err(L, ("Failed to create directory"));
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int getfileextension(lua_State* L)
+{
+    size_t len = 0;
+    const char* raw = luaL_checklstring(L, 1, &len);
+    std::string_view sv(raw, len);
+    const size_t slash = sv.find_last_of("/\\");
+    const std::string_view base = (slash == std::string_view::npos) ? sv : sv.substr(slash + 1);
+    const size_t dot = base.find_last_of('.');
+    if (dot == std::string_view::npos || dot == 0)
+    {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const std::string_view ext = base.substr(dot);
+    lua_pushlstring(L, ext.data(), ext.size());
+    return 1;
+}
+
+static int getfilename(lua_State* L)
+{
+    size_t len = 0;
+    const char* raw = luaL_checklstring(L, 1, &len);
+    std::string_view sv(raw, len);
+    while (!sv.empty() && (sv.back() == '/' || sv.back() == '\\'))
+        sv.remove_suffix(1);
+    const size_t slash = sv.find_last_of("/\\");
+    const std::string_view base = (slash == std::string_view::npos) ? sv : sv.substr(slash + 1);
+    lua_pushlstring(L, base.data(), base.size());
+    return 1;
+}
+
+static int getparentfolder(lua_State* L)
+{
+    size_t len = 0;
+    const char* raw = luaL_checklstring(L, 1, &len);
+    std::string_view sv(raw, len);
+    while (!sv.empty() && (sv.back() == '/' || sv.back() == '\\'))
+        sv.remove_suffix(1);
+    const size_t slash = sv.find_last_of("/\\");
+    if (slash == std::string_view::npos)
+    {
+        lua_pushstring(L, "");
+        return 1;
+    }
+    const std::string_view parent = sv.substr(0, slash);
+    lua_pushlstring(L, parent.data(), parent.size());
+    return 1;
+}
+
+static int isfolderempty(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+    std::error_code ec;
+    auto it = std::filesystem::directory_iterator(path, ec);
+    if (ec)
+        return Err(L, ("Failed to read folder"));
+    lua_pushboolean(L, it == std::filesystem::directory_iterator());
+    return 1;
+}
+
+static int truncatefile(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    if (IsBlocked(path))
+        return Err(L, ("Unsafe function"));
+    const lua_Integer sz = luaL_optinteger(L, 2, 0);
+    if (sz < 0)
+        return Err(L, ("Invalid size"));
+    HANDLE h =
+        CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return Err(L, ("Failed to open file"));
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(sz);
+    const BOOL ok = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) && SetEndOfFile(h);
+    CloseHandle(h);
+    if (!ok)
+        return Err(L, ("Failed to truncate file"));
+    return 0;
+}
+
+static int getfilecount(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+    const bool recursive = lua_toboolean(L, 2) != 0;
+    std::error_code ec;
+    size_t count = 0;
+    if (recursive)
+    {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(path, ec))
+        {
+            if (entry.is_regular_file(ec))
+                ++count;
+        }
+    }
+    else
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(path, ec))
+        {
+            if (entry.is_regular_file(ec))
+                ++count;
+        }
+    }
+    lua_pushinteger(L, static_cast<int>(count));
+    return 1;
+}
+
+static int getfiles(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+    lua_newtable(L);
+    std::error_code ec;
+    int idx = 1;
+    wchar_t root[MAX_PATH_W] = {};
+    GetRoot(root);
+    const size_t rootLen = wcslen(root);
+    for (const auto& entry : std::filesystem::directory_iterator(path, ec))
+    {
+        if (!entry.is_regular_file(ec))
+            continue;
+        const std::wstring full = entry.path().wstring();
+        const wchar_t* rel = full.c_str();
+        if (full.size() > rootLen && full[rootLen] == L'\\')
+            rel = full.c_str() + rootLen + 1;
+        char utf8[2048]{};
+        if (WideCharToMultiByte(CP_UTF8, 0, rel, -1, utf8, sizeof(utf8), nullptr, nullptr) > 0)
+        {
+            lua_pushstring(L, utf8);
+            lua_rawseti(L, -2, idx++);
+        }
+    }
+    return 1;
+}
+
+static int getfolders(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+    lua_newtable(L);
+    std::error_code ec;
+    int idx = 1;
+    wchar_t root[MAX_PATH_W] = {};
+    GetRoot(root);
+    const size_t rootLen = wcslen(root);
+    for (const auto& entry : std::filesystem::directory_iterator(path, ec))
+    {
+        if (!entry.is_directory(ec))
+            continue;
+        const std::wstring full = entry.path().wstring();
+        const wchar_t* rel = full.c_str();
+        if (full.size() > rootLen && full[rootLen] == L'\\')
+            rel = full.c_str() + rootLen + 1;
+        char utf8[2048]{};
+        if (WideCharToMultiByte(CP_UTF8, 0, rel, -1, utf8, sizeof(utf8), nullptr, nullptr) > 0)
+        {
+            lua_pushstring(L, utf8);
+            lua_rawseti(L, -2, idx++);
+        }
+    }
+    return 1;
+}
+
+static int readfilelines(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad) || (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("File does not exist"));
+    char* data = nullptr;
+    size_t len = 0;
+    if (!FileIO(path, &data, &len, nullptr, 0, false))
+        return Err(L, ("Failed to open file"));
+    lua_newtable(L);
+    int idx = 1;
+    size_t start = 0;
+    for (size_t i = 0; i <= len; ++i)
+    {
+        if (i == len || data[i] == '\n')
+        {
+            size_t end = i;
+            if (end > start && data[end - 1] == '\r')
+                --end;
+            if (i < len || end > start)
+            {
+                lua_pushlstring(L, data + start, end - start);
+                lua_rawseti(L, -2, idx++);
+            }
+            start = i + 1;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+    return 1;
+}
+
+static int writefilelines(lua_State* L)
+{
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    if (IsBlocked(path))
+        return Err(L, ("Unsafe function"));
+    if (IsProgramExtension(path))
+        return Err(L, ("Writing program files is not allowed"));
+    std::string out;
+    const int n = static_cast<int>(lua_objlen(L, 2));
+    for (int i = 1; i <= n; ++i)
+    {
+        lua_rawgeti(L, 2, i);
+        size_t l = 0;
+        const char* s = lua_tolstring(L, -1, &l);
+        if (s)
+            out.append(s, l);
+        lua_pop(L, 1);
+        if (i < n)
+            out.push_back('\n');
+    }
+    if (!FileIO(path, nullptr, nullptr, out.data(), out.size(), false))
+        return Err(L, ("Failed to write file"));
+    return 0;
+}
+
+static int readfilebytes(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad) || (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("File does not exist"));
+    char* data = nullptr;
+    size_t len = 0;
+    if (!FileIO(path, &data, &len, nullptr, 0, false))
+        return Err(L, ("Failed to open file"));
+    lua_createtable(L, static_cast<int>(len), 0);
+    for (size_t i = 0; i < len; ++i)
+    {
+        lua_pushinteger(L, static_cast<unsigned char>(data[i]));
+        lua_rawseti(L, -2, static_cast<int>(i + 1));
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+    return 1;
+}
+
+static int writefilebytes(lua_State* L)
+{
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    if (IsBlocked(path))
+        return Err(L, ("Unsafe function"));
+    if (IsProgramExtension(path))
+        return Err(L, ("Writing program files is not allowed"));
+    const int n = static_cast<int>(lua_objlen(L, 2));
+    std::string out;
+    out.resize(static_cast<size_t>(n));
+    for (int i = 1; i <= n; ++i)
+    {
+        lua_rawgeti(L, 2, i);
+        out[static_cast<size_t>(i - 1)] = static_cast<char>(static_cast<unsigned char>(lua_tointeger(L, -1)));
+        lua_pop(L, 1);
+    }
+    if (!FileIO(path, nullptr, nullptr, out.data(), out.size(), false))
+        return Err(L, ("Failed to write file"));
+    return 0;
+}
+
+static int findfiles(lua_State* L)
+{
+    const char* err = nullptr;
+    wchar_t path[MAX_PATH_W] = {}, root[MAX_PATH_W] = {};
+    if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
+        return Err(L, err);
+    const char* pattern = luaL_optstring(L, 2, "");
+    const bool recursive = lua_toboolean(L, 3) != 0;
+    GetRoot(root);
+    const size_t rootLen = wcslen(root);
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY))
+        return Err(L, ("Folder does not exist"));
+    lua_newtable(L);
+    std::error_code ec;
+    int idx = 1;
+    auto checkAndPush = [&](const std::filesystem::directory_entry& entry)
+    {
+        if (!entry.is_regular_file(ec))
+            return;
+        const std::wstring full = entry.path().wstring();
+        const wchar_t* rel = full.c_str();
+        if (full.size() > rootLen && full[rootLen] == L'\\')
+            rel = full.c_str() + rootLen + 1;
+        char utf8[2048]{};
+        if (WideCharToMultiByte(CP_UTF8, 0, rel, -1, utf8, sizeof(utf8), nullptr, nullptr) > 0)
+        {
+            if (pattern[0] == '\0' || std::string_view(utf8).find(pattern) != std::string_view::npos)
+            {
+                lua_pushstring(L, utf8);
+                lua_rawseti(L, -2, idx++);
+            }
+        }
+    };
+    if (recursive)
+    {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(path, ec))
+            checkAndPush(entry);
+    }
+    else
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(path, ec))
+            checkAndPush(entry);
+    }
+    return 1;
+}
+
 static int fs_dir_snapshot(lua_State* L)
 {
     const char* err = nullptr;
@@ -1302,6 +1704,21 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("movefile"), Filesystem::movefile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("renamefile"), Filesystem::renamefile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("getfilesize"), Filesystem::getfilesize, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfilemodified"), Filesystem::getfilemodified, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("ensurefolder"), Filesystem::ensurefolder, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfileextension"), Filesystem::getfileextension, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfilename"), Filesystem::getfilename, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getparentfolder"), Filesystem::getparentfolder, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("isfolderempty"), Filesystem::isfolderempty, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("truncatefile"), Filesystem::truncatefile, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfilecount"), Filesystem::getfilecount, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfiles"), Filesystem::getfiles, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("getfolders"), Filesystem::getfolders, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("readfilelines"), Filesystem::readfilelines, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("writefilelines"), Filesystem::writefilelines, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("readfilebytes"), Filesystem::readfilebytes, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("writefilebytes"), Filesystem::writefilebytes, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("findfiles"), Filesystem::findfiles, Filesystem::funcnameinc++);
     Environment->make_global(L, ("loadfile"), Filesystem::loadfile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("dofile"), Filesystem::dofile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("runfile"), Filesystem::dofile, Filesystem::funcnameinc++);
