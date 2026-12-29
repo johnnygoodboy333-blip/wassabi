@@ -676,9 +676,9 @@ inline const DirectFFlag* FindDirectFFlag(const std::string& rawName)
         }
     }
     static const DirectFFlag kDirectFlags[] = {
-        {"S2PhysicsSenderRate", false, FFlagOffsets::FFlags::FFlag_S2PhysicsSenderRate},
-        {"FallHeightToggle", true, FFlagOffsets::FFlags::FFlag_FallHeightToggle},
-        {"TaskSchedulerTargetFps", false, FFlagOffsets::FFlags::FFlag_TaskSchedulerTargetFps},
+        {"S2PhysicsSenderRate", false, FFlagOffsets::FFlags::S2PhysicsSenderRate},
+        {"FallHeightToggle", true, FFlagOffsets::FFlags::FallHeightToggle},
+        {"TaskSchedulerTargetFps", false, FFlagOffsets::FFlags::TaskSchedulerTargetFps},
     };
     for (const auto& entry : kDirectFlags)
     {
