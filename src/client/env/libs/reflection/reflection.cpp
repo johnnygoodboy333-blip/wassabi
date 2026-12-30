@@ -13,8 +13,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <memory>
-#include <mutex>
 #include <string>
 
 namespace Reflection
@@ -23,34 +21,64 @@ std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, bool>> scriptable_ov
 std::unordered_map<uintptr_t, std::unordered_map<std::string, CallbackRecord>> callback_values;
 static lua_State* g_callbackLua = nullptr;
 
-struct ClassPropertyCache
+bool can_read_with_protect(uintptr_t address, size_t size, DWORD requiredProtectMask) noexcept
 {
-    std::unordered_map<std::string, uintptr_t> byName;
-};
-
-static std::mutex g_classPropertyCacheMutex;
-static std::unordered_map<uintptr_t, std::shared_ptr<const ClassPropertyCache>> g_classPropertyCache;
-
-static void clear_class_property_cache()
-{
-    std::lock_guard<std::mutex> lk(g_classPropertyCacheMutex);
-    g_classPropertyCache.clear();
-}
-
-bool can_read(uintptr_t address, size_t size) noexcept
-{
-    if (address < 0x10000)
+    if (address < 0x10000 || address > 0x00007FFFFFFFFFFFULL || size == 0 || address + size < address)
         return false;
 
+    struct RegionCacheSlot
+    {
+        uintptr_t base = 0;
+        uintptr_t end = 0;
+        DWORD protect = 0;
+        ULONGLONG tick = 0;
+        bool valid = false;
+    };
+
+    constexpr size_t kSlots = 256;
+    constexpr ULONGLONG kTtlMs = 45;
+    thread_local RegionCacheSlot t_last{};
+    thread_local RegionCacheSlot t_slots[kSlots]{};
+
+    const ULONGLONG now = GetTickCount64();
+    const auto matches = [&](const RegionCacheSlot& slot) noexcept -> bool
+    {
+        return slot.valid && slot.end > slot.base && address >= slot.base && (address + size) <= slot.end &&
+               (now - slot.tick) < kTtlMs;
+    };
+    const auto allowProtect = [&](DWORD protect) noexcept -> bool
+    { return requiredProtectMask == 0 || (protect & requiredProtectMask) != 0; };
+
+    if (matches(t_last))
+        return allowProtect(t_last.protect);
+
+    const size_t bucket = (address >> 16) & (kSlots - 1);
+    if (matches(t_slots[bucket]))
+    {
+        t_last = t_slots[bucket];
+        return allowProtect(t_last.protect);
+    }
+
     MEMORY_BASIC_INFORMATION mbi = {};
-    if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0)
+    if (VirtualQuery(reinterpret_cast<const void*>(address), &mbi, sizeof(mbi)) == 0)
         return false;
 
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
         return false;
 
-    uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-    return address + size >= address && address + size <= regionEnd;
+    const uintptr_t regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    const uintptr_t regionEnd = regionBase + mbi.RegionSize;
+    if (regionEnd <= regionBase || address + size > regionEnd)
+        return false;
+
+    t_last = {regionBase, regionEnd, mbi.Protect, now, true};
+    t_slots[bucket] = t_last;
+    return allowProtect(mbi.Protect);
+}
+
+bool can_read(uintptr_t address, size_t size) noexcept
+{
+    return can_read_with_protect(address, size, 0);
 }
 
 uintptr_t seh_read_ptr(uintptr_t addr) noexcept
@@ -92,62 +120,26 @@ template <typename T> static bool read_value(std::uintptr_t address, T& result)
 {
     static_assert(std::is_trivially_copyable_v<T>);
 
-    if (address < 0x10000)
+    if (!address || !can_read(address, sizeof(T)))
         return false;
 
-    // SEH-guarded direct read: x64 SEH has no cost on the non-faulting path,
-    // unlike VirtualQuery which dominated property descriptor scans.
-    __try
-    {
-        std::memcpy(&result, reinterpret_cast<const void*>(address), sizeof(T));
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    std::memcpy(&result, reinterpret_cast<const void*>(address), sizeof(T));
+    return true;
 }
 
 namespace Checker
 {
 static bool CheckPointer(uintptr_t Address)
 {
-    __try
-    {
-        if (Address < 0x10000)
-        {
-            return false;
-        }
-
-        MEMORY_BASIC_INFORMATION MemoryInfo = {};
-        if (VirtualQuery(reinterpret_cast<LPCVOID>(Address), &MemoryInfo, sizeof(MemoryInfo)) == 0)
-        {
-            return false;
-        }
-
-        if (MemoryInfo.State != MEM_COMMIT)
-        {
-            return false;
-        }
-
-        if (MemoryInfo.Protect & (PAGE_GUARD | PAGE_NOACCESS))
-        {
-            return false;
-        }
-
-        return (MemoryInfo.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-                                      PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    constexpr DWORD kReadableProtect = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                                       PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return can_read_with_protect(Address, 1, kReadableProtect);
 }
 } // namespace Checker
 
 static const char* decode_interned_name(uintptr_t namePtr)
 {
-    if (namePtr < 0x10000)
+    if (!namePtr || !can_read(namePtr, 1))
         return nullptr;
 
     // 0.751 NameManager stores interned names in an MSVC std::string-like
@@ -156,40 +148,42 @@ static const char* decode_interned_name(uintptr_t namePtr)
     // namePtr; longer names (e.g. AttributesSerialize) use the heap pointer.
     size_t size = 0;
     size_t capacity = 0;
-    if (read_value(namePtr + 0x10, size) && read_value(namePtr + 0x18, capacity) && size > 0 && size < 4096 &&
-        capacity >= size && capacity < 0x100000)
+    if (can_read(namePtr + 0x10, sizeof(size_t) * 2) && read_value(namePtr + 0x10, size) &&
+        read_value(namePtr + 0x18, capacity) && size > 0 && size < 4096 && capacity >= size && capacity < 0x100000)
     {
         uintptr_t dataAddress = namePtr;
         if (capacity >= 16)
         {
-            if (!read_value(namePtr, dataAddress) || dataAddress < 0x10000)
+            if (!read_value(namePtr, dataAddress) || !dataAddress || !can_read(dataAddress, size + 1))
                 dataAddress = 0;
+        }
+        else if (!can_read(namePtr, size + 1))
+        {
+            dataAddress = 0;
         }
 
         if (dataAddress)
         {
-            uint8_t first = 0;
-            uint8_t terminator = 0;
-            if (read_value(dataAddress, first) && read_value(dataAddress + size, terminator) && first >= 0x20 &&
-                first <= 0x7E && terminator == '\0')
-                return reinterpret_cast<const char*>(dataAddress);
+            const char* str = reinterpret_cast<const char*>(dataAddress);
+            if (str[0] >= 0x20 && str[0] <= 0x7E && str[size] == '\0')
+                return str;
         }
     }
 
-    uint8_t direct = 0;
-    if (read_value(namePtr, direct) && direct >= 0x20 && direct <= 0x7E)
-        return reinterpret_cast<const char*>(namePtr);
+    const char* direct = reinterpret_cast<const char*>(namePtr);
+    if (direct[0] >= 0x20 && direct[0] <= 0x7E)
+        return direct;
     return nullptr;
 }
 
 const char* get_property_name(uintptr_t prop)
 {
-    if (prop < 0x10000)
+    if (!prop)
         return nullptr;
 
-    uintptr_t namePtr = 0;
-    if (read_value(prop + 0x8, namePtr) && namePtr)
+    if (can_read(prop + 0x8, sizeof(uintptr_t)))
     {
+        uintptr_t namePtr = seh_read_ptr(prop + 0x8);
         if (const char* name = decode_interned_name(namePtr))
             return name;
     }
@@ -197,8 +191,9 @@ const char* get_property_name(uintptr_t prop)
     // Some descriptor layouts keep the name only at +0x68 (verified:
     // removing this source breaks real properties like Transparency in
     // debUNC, so it stays despite sharing the Instance::Name offset).
-    if (read_value(prop + Offsets::Instance::Name, namePtr) && namePtr)
+    if (can_read(prop + Offsets::Instance::Name, sizeof(uintptr_t)))
     {
+        uintptr_t namePtr = seh_read_ptr(prop + Offsets::Instance::Name);
         if (const char* name = decode_interned_name(namePtr))
             return name;
     }
@@ -208,134 +203,97 @@ const char* get_property_name(uintptr_t prop)
 
 static void collect_class_properties(std::uintptr_t classDescriptor, std::vector<uintptr_t>& props);
 
-static void add_class_property_descriptor(ClassPropertyCache& cache, std::unordered_set<uintptr_t>& seen,
-                                          uintptr_t descriptor)
+uintptr_t get_instance_prop_by_name(lua_State* L, uintptr_t instance, const char* propName)
 {
-    if (!descriptor || !seen.insert(descriptor).second)
-        return;
+    if (!instance || !propName || !can_read(instance + Offsets::Instance::ClassDescriptor, sizeof(uintptr_t)))
+        return 0;
 
-    uint32_t flags = 0;
-    if (!read_value(descriptor + Offsets::Instance::PropertyDescriptorBitFlags, flags))
-        return;
+    uintptr_t classDescriptor = seh_read_ptr(instance + Offsets::Instance::ClassDescriptor);
+    if (!classDescriptor)
+        return 0;
 
-    const char* name = get_property_name(descriptor);
-    if (!name || !name[0])
-        return;
-
-    cache.byName.try_emplace(name, descriptor);
-}
-
-static void collect_class_descriptor_entries(std::uintptr_t classDescriptor, ClassPropertyCache& cache,
-                                             std::unordered_set<uintptr_t>& seen)
-{
-    constexpr std::uintptr_t PropertyTableOffset = ClientOffsets::RobloxProperty::PropertyMapOffset + 0x20;
-    constexpr std::uintptr_t BucketMaskOffset = ClientOffsets::MemberMap::Mask;
-    constexpr std::uintptr_t PropertyEntrySize = 0x10;
-
-    std::uintptr_t propertyTable = 0;
-    std::uint32_t bucketMask = 0;
-    if (read_value(classDescriptor + PropertyTableOffset, propertyTable) && propertyTable &&
-        read_value(classDescriptor + BucketMaskOffset, bucketMask) && bucketMask != 0xFFFFFFFFu)
-    {
-        const std::uint32_t slots = bucketMask + 1;
-        if (slots <= 8192)
-        {
-            for (std::uint32_t i = 0; i < slots; ++i)
-            {
-                std::uintptr_t descriptor = 0;
-                if (read_value(propertyTable + static_cast<std::uintptr_t>(i) * PropertyEntrySize, descriptor))
-                    add_class_property_descriptor(cache, seen, descriptor);
-            }
-        }
-    }
-
-    uintptr_t start = 0;
-    uintptr_t end = 0;
-    if (read_value(classDescriptor + 0x28, start) && read_value(classDescriptor + 0x30, end))
-    {
-        if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
-        {
-            for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
-            {
-                uintptr_t descriptor = 0;
-                if (read_value(cur, descriptor))
-                    add_class_property_descriptor(cache, seen, descriptor);
-            }
-        }
-        else if (start)
-        {
-            for (uint32_t i = 0; i < 512; ++i)
-            {
-                uintptr_t descriptor = 0;
-                if (!read_value(start + (i * 0x10), descriptor))
-                    break;
-                add_class_property_descriptor(cache, seen, descriptor);
-            }
-        }
-    }
-
-    if (read_value(classDescriptor + Offsets::Instance::Properties, start) &&
-        read_value(classDescriptor + Offsets::Instance::Properties + 0x8, end))
-    {
-        if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
-        {
-            for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
-            {
-                uintptr_t descriptor = 0;
-                if (read_value(cur, descriptor))
-                    add_class_property_descriptor(cache, seen, descriptor);
-            }
-        }
-    }
-}
-
-static std::shared_ptr<const ClassPropertyCache> build_class_property_cache(uintptr_t classDescriptor)
-{
-    auto cache = std::make_shared<ClassPropertyCache>();
-    cache->byName.reserve(256);
-
-    std::unordered_set<uintptr_t> visitedClasses;
-    std::unordered_set<uintptr_t> seenDescriptors;
     uintptr_t super = classDescriptor;
-    while (super && visitedClasses.insert(super).second)
-    {
-        collect_class_descriptor_entries(super, *cache, seenDescriptors);
+    std::unordered_set<uintptr_t> visited;
 
-        uintptr_t parent = 0;
-        if (!read_value(super + 0x8, parent) || !parent || parent == super)
+    while (super && visited.find(super) == visited.end())
+    {
+        visited.insert(super);
+
+        std::vector<uintptr_t> tableProps;
+        collect_class_properties(super, tableProps);
+        for (uintptr_t prop : tableProps)
+        {
+            const char* name = get_property_name(prop);
+            if (name && std::strcmp(name, propName) == 0)
+                return prop;
+        }
+
+        if (can_read(super + 0x28, sizeof(uintptr_t) * 2))
+        {
+            uintptr_t start = seh_read_ptr(super + 0x28);
+            uintptr_t end = seh_read_ptr(super + 0x30);
+
+            if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
+            {
+                for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
+                {
+                    uintptr_t prop = seh_read_ptr(cur);
+                    if (!prop)
+                        continue;
+
+                    const char* name = get_property_name(prop);
+                    if (name && std::strcmp(name, propName) == 0)
+                        return prop;
+                }
+            }
+            else if (start)
+            {
+                for (uint32_t i = 0; i < 512; ++i)
+                {
+                    uintptr_t entry = start + (i * 0x10);
+                    if (!can_read(entry, sizeof(uintptr_t)))
+                        break;
+
+                    uintptr_t prop = seh_read_ptr(entry);
+                    if (!prop)
+                        continue;
+
+                    const char* name = get_property_name(prop);
+                    if (name && std::strcmp(name, propName) == 0)
+                        return prop;
+                }
+            }
+        }
+
+        if (can_read(super + Offsets::Instance::Properties, sizeof(uintptr_t) * 2))
+        {
+            uintptr_t start = seh_read_ptr(super + Offsets::Instance::Properties);
+            uintptr_t end = seh_read_ptr(super + Offsets::Instance::Properties + 0x8);
+
+            if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
+            {
+                for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
+                {
+                    uintptr_t prop = seh_read_ptr(cur);
+                    if (!prop)
+                        continue;
+
+                    const char* name = get_property_name(prop);
+                    if (name && std::strcmp(name, propName) == 0)
+                        return prop;
+                }
+            }
+        }
+
+        if (!can_read(super + 0x8, sizeof(uintptr_t)))
+            break;
+        uintptr_t parent = seh_read_ptr(super + 0x8);
+        if (!parent || parent == super)
             break;
         super = parent;
     }
 
-    return cache;
-}
-
-uintptr_t get_instance_prop_by_name(lua_State* L, uintptr_t instance, const char* propName)
-{
-    if (!instance || !propName || !propName[0])
-        return 0;
-
-    uintptr_t classDescriptor = 0;
-    if (!read_value(instance + Offsets::Instance::ClassDescriptor, classDescriptor) || !classDescriptor)
-        return 0;
-
-    std::shared_ptr<const ClassPropertyCache> cache;
-    {
-        std::lock_guard<std::mutex> lk(g_classPropertyCacheMutex);
-        auto it = g_classPropertyCache.find(classDescriptor);
-        if (it != g_classPropertyCache.end())
-        {
-            cache = it->second;
-        }
-        else
-        {
-            cache = build_class_property_cache(classDescriptor);
-            g_classPropertyCache.emplace(classDescriptor, cache);
-        }
-    }
-
-    const auto found = cache->byName.find(std::string(propName));
-    return found != cache->byName.end() ? found->second : 0;
+    return 0;
 }
 
 static void collect_class_properties(std::uintptr_t classDescriptor, std::vector<uintptr_t>& props)
@@ -454,14 +412,9 @@ std::vector<uintptr_t> get_all_properties_for_instance(uintptr_t instance)
 
 void ResetLibraryState()
 {
+    const bool releaseLuaRefs = false;
     scriptable_overrides.clear();
-    clear_class_property_cache();
-    // Only release refs while the owning Lua state is still the live one. On
-    // a DataModel reset the old state may already be freed; touching it here
-    // would be a use-after-free.
-    const bool callbackStateAlive =
-        g_callbackLua && (g_callbackLua == Shared::ExploitThread || g_callbackLua == Shared::RobloxState);
-    if (callbackStateAlive)
+    if (releaseLuaRefs && g_callbackLua)
     {
         for (auto& instanceEntry : callback_values)
         {
@@ -682,9 +635,11 @@ static int scriptable_overrides_table(lua_State* L)
     return 1;
 }
 
+static std::atomic<bool> s_hasScriptableOverrides{false};
+
 static bool fetch_scriptable_override(lua_State* L, int idx, const char* name, bool& out)
 {
-    if (!L || !lua_isuserdata(L, idx) || !name || !name[0])
+    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, idx) || !name || !name[0])
         return false;
     const int top = lua_gettop(L);
     scriptable_overrides_table(L);
@@ -713,6 +668,7 @@ static void store_scriptable_override(lua_State* L, int idx, const char* name, b
 {
     if (!L || !lua_isuserdata(L, idx) || !name || !name[0])
         return;
+    s_hasScriptableOverrides.store(true, std::memory_order_relaxed);
     const int top = lua_gettop(L);
     scriptable_overrides_table(L);
     const int tbl = lua_gettop(L);
@@ -735,7 +691,8 @@ static bool is_string_like_property_type(uintptr_t prop, int propType);
 
 ScopedScriptable::ScopedScriptable(lua_State* L, int udIndex, const char* propName) noexcept
 {
-    if (!L || !lua_isuserdata(L, udIndex) || !propName || !propName[0])
+    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, udIndex) || !propName ||
+        !propName[0])
         return;
 
     bool enabled = false;
@@ -814,7 +771,8 @@ ScopedScriptable::~ScopedScriptable() noexcept
 
 bool try_push_overridden_property(lua_State* L, int udIndex, const char* propName)
 {
-    if (!L || !lua_isuserdata(L, udIndex) || !propName || !propName[0])
+    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, udIndex) || !propName ||
+        !propName[0])
         return false;
 
     bool enabled = false;
@@ -1337,43 +1295,49 @@ static bool is_property_readable(lua_State* L, int idx, const char* name)
     return readable;
 }
 
-// Reads the ClassDescriptor name of a Roblox Object (Instance or non-Instance
-// Object such as EditableImage). Used to tell real Objects apart from other
-// userdata (signals, connections, EnumItems, executor objects, ...).
-static bool read_object_class_name(uintptr_t instance, char* out, size_t outSize) noexcept
+static bool read_std_string_safe(uintptr_t strAddr, char* out, size_t outSize) noexcept
 {
-    if (!instance || !out || outSize < 2 || !can_read(instance + Offsets::Instance::ClassDescriptor, sizeof(uintptr_t)))
+    if (!strAddr || !can_read(strAddr + 0x10, sizeof(size_t) * 2))
         return false;
-
-    const uintptr_t classDescriptor = seh_read_ptr(instance + Offsets::Instance::ClassDescriptor);
-    if (!classDescriptor || !can_read(classDescriptor + Offsets::Instance::ClassName, sizeof(uintptr_t)))
-        return false;
-
-    auto tryReadStdString = [&](uintptr_t strAddr) -> bool
+    __try
     {
-        if (!strAddr || !can_read(strAddr + 0x10, sizeof(size_t) * 2))
+        const size_t length = *reinterpret_cast<const size_t*>(strAddr + 0x10);
+        const size_t capacity = *reinterpret_cast<const size_t*>(strAddr + 0x18);
+        if (length == 0 || length >= outSize || capacity < length || capacity > 0x100000)
             return false;
-        __try
-        {
-            const size_t length = *reinterpret_cast<const size_t*>(strAddr + 0x10);
-            const size_t capacity = *reinterpret_cast<const size_t*>(strAddr + 0x18);
-            if (length == 0 || length >= outSize || capacity < length || capacity > 0x100000)
-                return false;
-            const uintptr_t dataAddr = (capacity >= 16) ? *reinterpret_cast<const uintptr_t*>(strAddr) : strAddr;
-            if (!can_read(dataAddr, length))
-                return false;
-            memcpy(out, reinterpret_cast<const void*>(dataAddr), length);
-            out[length] = '\0';
-            return out[0] != '\0';
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+        const uintptr_t dataAddr = (capacity >= 16) ? *reinterpret_cast<const uintptr_t*>(strAddr) : strAddr;
+        if (!can_read(dataAddr, length))
+            return false;
+        memcpy(out, reinterpret_cast<const void*>(dataAddr), length);
+        out[length] = '\0';
+        return out[0] != '\0';
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    return false;
+}
+
+bool read_instance_class_descriptor(uintptr_t instance, uintptr_t& outDesc) noexcept
+{
+    outDesc = 0;
+    if (!instance || !can_read(instance + Offsets::Instance::ClassDescriptor, sizeof(uintptr_t)))
         return false;
-    };
+    outDesc = seh_read_ptr(instance + Offsets::Instance::ClassDescriptor);
+    return outDesc >= 0x10000 && outDesc <= 0x00007FFFFFFFFFFFULL;
+}
+
+bool read_class_descriptor_name(uintptr_t classDescriptor, char* out, size_t outSize) noexcept
+{
+    if (!classDescriptor || !out || outSize < 2)
+        return false;
+    out[0] = '\0';
+    if (!can_read(classDescriptor + Offsets::Instance::ClassName, sizeof(uintptr_t)))
+        return false;
 
     const uintptr_t namePtr = seh_read_ptr(classDescriptor + Offsets::Instance::ClassName);
-    if (tryReadStdString(namePtr) || tryReadStdString(classDescriptor + Offsets::Instance::ClassName))
+    if (read_std_string_safe(namePtr, out, outSize) ||
+        read_std_string_safe(classDescriptor + Offsets::Instance::ClassName, out, outSize))
         return true;
 
     // Fallback to the interned-name reader used for property descriptors.
@@ -1387,6 +1351,17 @@ static bool read_object_class_name(uintptr_t instance, char* out, size_t outSize
         }
     }
     return false;
+}
+
+// Reads the ClassDescriptor name of a Roblox Object (Instance or non-Instance
+// Object such as EditableImage). Used to tell real Objects apart from other
+// userdata (signals, connections, EnumItems, executor objects, ...).
+static bool read_object_class_name(uintptr_t instance, char* out, size_t outSize) noexcept
+{
+    uintptr_t classDescriptor = 0;
+    if (!read_instance_class_descriptor(instance, classDescriptor))
+        return false;
+    return read_class_descriptor_name(classDescriptor, out, outSize);
 }
 
 bool get_object_class_name(lua_State* L, int idx, std::string& out)
@@ -1464,12 +1439,13 @@ int isscriptable(lua_State* L)
         lua_pushboolean(L, true);
         return 1;
     }
+
     uintptr_t resolvedInstance = 0, prop = 0;
     if (!resolve_property(L, resolvedInstance, prop) || !prop)
     {
-        // Unknown property: report false instead of raising. A C++ exception
-        // thrown from our VM is not caught by the client's pcall and crashes.
-        lua_pushboolean(L, false);
+        // Property does not exist on this class (or at all): return nil rather
+        // than false or throwing, matching sUNC / debUNC expectations.
+        lua_pushnil(L);
         return 1;
     }
 
@@ -2096,7 +2072,7 @@ int getpcd(lua_State* L)
 int getbspval(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
-    const bool encodeBase64 = (lua_gettop(L) < 3 || lua_isnil(L, 3)) ? true : (lua_toboolean(L, 3) != 0);
+    const bool useBase64 = (lua_gettop(L) < 3 || lua_isnil(L, 3)) ? true : (lua_toboolean(L, 3) != 0);
     if (lua_gettop(L) < 2 || lua_isnil(L, 2))
     {
         lua_settop(L, 1);
@@ -2109,7 +2085,7 @@ int getbspval(lua_State* L)
     }
 
     int ret = gethiddenproperty(L);
-    if (encodeBase64 && ret >= 1 && lua_isstring(L, -ret))
+    if (useBase64 && ret >= 1 && lua_isstring(L, -ret))
     {
         int valIdx = lua_gettop(L) - ret + 1;
         lua_getglobal(L, ("base64encode"));

@@ -435,7 +435,7 @@ bool RestoreNamecallAtom(lua_State* L)
         // the inner call's atom on L; do not overwrite it with the outer one.
         const int depth = int(L->ci - L->base_ci);
         const auto& top = frames.back();
-        if (top.Depth < depth && L->namecall && L->ci && L->ci->func && ttisfunction(L->ci->func) &&
+        if (top.Depth < depth && L->ci && L->ci->func && ttisfunction(L->ci->func) &&
             clvalue(L->ci->func) == top.Target)
             return false;
     }
@@ -913,10 +913,14 @@ static void copy_closure_body(lua_State* L, Closure* target, Closure* source)
 static inline int call_hook_body(lua_State* L, int reference)
 {
     Closure* current = curr_func(L);
-    auto record = HookRecords.find(current);
-    const bool namecall = record != HookRecords.end() && record->second.OriginalClosure &&
-                          record->second.OriginalClosure->isC &&
-                          IsInstanceNamecallFunction(record->second.OriginalClosure->c.f);
+    bool namecall = false;
+    {
+        std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
+        auto record = HookRecords.find(current);
+        namecall = record != HookRecords.end() && record->second.OriginalClosure &&
+                   record->second.OriginalClosure->isC &&
+                   IsInstanceNamecallFunction(record->second.OriginalClosure->c.f);
+    }
     if (namecall)
         BeginNamecallFrame(L, current);
     const int result = call_referenced_function(L, reference, true, 1, true);
@@ -1037,7 +1041,7 @@ inline int HookCDispatcher(lua_State* L)
 
     if (isNamecall)
         BeginNamecallFrame(L, current);
-    const int result = call_referenced_function(L, hookRef);
+    const int result = call_referenced_function(L, hookRef, true, 1, true);
     if (isNamecall && result != C_CALL_YIELD)
         EndNamecallFrame(L);
     return result;
@@ -1548,7 +1552,8 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
             {
                 std::unique_lock<std::shared_mutex> ncLk(NewCClosureMutex);
                 NewCClosureRefs[target] = {wrappedHookFnRef, false, true};
-                WrappedClosures.insert(target);
+                if (!record.PreserveFrameIdentity)
+                    WrappedClosures.insert(target);
             }
             target->c.f = NewCClosureDispatcher;
         }
@@ -1592,6 +1597,7 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
         lua_pop(L, 1); // loader closure
     }
 
+    if (!record.PreserveFrameIdentity)
     {
         std::unique_lock<std::shared_mutex> lk(Shared::ExecutorClosuresMutex);
         Shared::ExecutorClosures.insert(target);
@@ -2069,7 +2075,7 @@ int loadstring(lua_State* L)
     if (Execution::TryGetCachedBytecode(Source, CachedBytecode))
         return FinishLoadstring(L, CachedBytecode, ChunkName.c_str());
 
-    if (sourceLen >= 65536 && lua_isyieldable(L))
+    if (sourceLen >= 16384 && lua_isyieldable(L))
     {
         return Yielding::YieldExecution(
             L,

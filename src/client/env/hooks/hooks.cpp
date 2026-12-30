@@ -1318,6 +1318,9 @@ static int GuardedServiceLookup(lua_State* L)
 
 int index_hook(lua_State* L)
 {
+    if (!Shared::IsInitializedOnGame || !Shared::RobloxState)
+        return original_index(L);
+
     if (!is_executor_state(L))
     {
         const int res = original_index(L);
@@ -1404,6 +1407,9 @@ int index_hook(lua_State* L)
 
 int newindex_hook(lua_State* L)
 {
+    if (!Shared::IsInitializedOnGame || !Shared::RobloxState)
+        return original_newindex(L);
+
     sync_executor_tls_capabilities(L);
 
     if (!is_executor_state(L) || !lua_isstring(L, 2))
@@ -1467,6 +1473,9 @@ static bool SafeHandleOutgoingCall(lua_State* L, int targetIdx, std::string_view
 
 int namecall_hook(lua_State* L)
 {
+    if (!Shared::IsInitializedOnGame || !Shared::RobloxState)
+        return original_namecall(L);
+
     Closures::RestoreNamecallAtom(L);
     const int entryNargs = lua_gettop(L);
     const bool executorState = is_executor_state(L);
@@ -1614,7 +1623,8 @@ int namecall_hook(lua_State* L)
             return RecordNamecallResult(L, entryNargs, Miscellaneous::GetObjects(L));
     }
 
-    if (!has_hooked_c_closure() || (Shared::RobloxState && L->global != Shared::RobloxState->global))
+    if (!Shared::IsInitializedOnGame || !Shared::RobloxState || !has_hooked_c_closure() ||
+        L->global != Shared::RobloxState->global)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
     // Executor calls keep the full lookup so every hooked method resolves; game
     // threads skip the registry lookup + pcall unless a hook name can match.
@@ -1622,7 +1632,15 @@ int namecall_hook(lua_State* L)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
     TString* methodName = L->namecall;
     const int methodSlot = L->cachedslot;
-    lua_pushcfunction(L, original_index, "native_index");
+    lua_checkstack(L, 4);
+    lua_rawgetfield(L, LUA_REGISTRYINDEX, "__orion_native_idx");
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushcfunction(L, original_index, "native_index");
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, "__orion_native_idx");
+    }
     lua_pushvalue(L, 1);
     lua_pushlstring(L, key.data(), key.size());
     const int lookupStatus = lua_pcall(L, 2, 1, 0);
@@ -1827,6 +1845,12 @@ void initialize_hooks(lua_State* L)
                                                 : nullptr;
                 lua_pushcclosurek(L, namecall_hook, origDebugName, upvalueCount, namecall_cont);
                 const int hookedNamecallIdx = lua_gettop(L);
+                Closure* hookedNamecallCl = clvalue(luaA_toobject(L, hookedNamecallIdx));
+                if (hookedNamecallCl && namecall_closure->env)
+                {
+                    hookedNamecallCl->env = namecall_closure->env;
+                    luaC_objbarrier(L, hookedNamecallCl, namecall_closure->env);
+                }
                 for (int i = 1; i <= upvalueCount; ++i)
                 {
                     if (lua_getupvalue(L, oldNamecallIdx, i))

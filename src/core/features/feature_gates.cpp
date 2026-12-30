@@ -147,7 +147,10 @@ bool OthEnabled()
 
 bool RaknetEnabled()
 {
-    return PollMarker(RaknetMarker(), L"raknet.on");
+    if (MarkerPresent(L"raknet.off"))
+        return false;
+    (void)PollMarker(RaknetMarker(), L"raknet.on");
+    return true;
 }
 
 bool NetEnabled()

@@ -32,6 +32,7 @@ namespace Oth
 std::atomic<int> g_inTrampoline{0};
 std::atomic<uint64_t> g_dispatches{0};
 std::atomic<uint64_t> g_deliveries{0};
+std::atomic<uint64_t> g_othGeneration{1};
 
 // Guards the per-state maps below; they are touched from the VM threads, the
 // debug hooks and reset, which do not share a thread.
@@ -139,7 +140,7 @@ static void CleanupTrampolineCallState(lua_State* L, TrampolineCallState& st)
         st.identityThread->userdata->Identity = st.oldIdentity;
         st.identityThread->userdata->Capabilities = st.oldIdentityCaps;
     }
-    if (st.changedTls)
+    if (st.changedTls && Offsets::RobloxThread::IdentityPtr != 0)
     {
         const uintptr_t identityPtr =
             Roblox::GetIdentityStruct(*reinterpret_cast<uintptr_t*>(Offsets::RobloxThread::IdentityPtr));
@@ -418,9 +419,10 @@ static Closure* owrap(lua_State* L, int i)
 
 struct OReq
 {
-    Closure* orig;
-    TString* nc;
-    std::vector<TValue> args;
+    Closure* orig = nullptr;
+    int argsRef = LUA_NOREF;
+    int argCount = 0;
+    bool hasNc = false;
 };
 static lua_CFunction g_hf = nullptr;
 static std::unordered_map<Closure*, Closure*> g_oc;
@@ -528,6 +530,8 @@ struct BaseCcallsGuard
 
 static void hlclean(lua_State* L, lua_State* hl)
 {
+    if (!L || !hl)
+        return;
     std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     if (g_borrowedUd.erase(hl) > 0 && hl->userdata == L->userdata && hl->status != LUA_YIELD)
         hl->userdata = nullptr;
@@ -546,7 +550,13 @@ static void hlclean(lua_State* L, lua_State* hl)
     }
     g_cb.erase(hl);
     g_ph.erase(L);
-    g_rq.erase(hl);
+    auto rqi = g_rq.find(hl);
+    if (rqi != g_rq.end())
+    {
+        if (rqi->second.argsRef > LUA_REFNIL)
+            lua_unref(L, rqi->second.argsRef);
+        g_rq.erase(rqi);
+    }
 }
 
 static int oproxy_impl(lua_State* L)
@@ -557,7 +567,7 @@ static int oproxy_impl(lua_State* L)
     Closure* orig = clvalue(&self->c.upvals[0]);
     if (!alive(orig))
         luaL_error(L, ("oth: collected"));
-    if (!g_hp.count(L))
+    if (!g_hp.count(L) || !lua_isyieldable(L))
     {
         int n = lua_gettop(L);
         lua_rawcheckstack(L, 2);
@@ -571,11 +581,24 @@ static int oproxy_impl(lua_State* L)
     }
     OReq rq;
     rq.orig = orig;
-    rq.nc = L->namecall;
     int n = lua_gettop(L);
-    rq.args.reserve(n);
+    rq.argCount = n;
+    rq.hasNc = (L->namecall != nullptr);
+    lua_rawcheckstack(L, 3);
+    lua_createtable(L, n, rq.hasNc ? 1 : 0);
+    const int tblIdx = lua_gettop(L);
     for (int i = 1; i <= n; ++i)
-        rq.args.push_back(*luaA_toobject(L, i));
+    {
+        lua_pushvalue(L, i);
+        lua_rawseti(L, tblIdx, i);
+    }
+    if (rq.hasNc)
+    {
+        lua_pushlstring(L, L->namecall->data, L->namecall->len);
+        lua_rawseti(L, tblIdx, 0);
+    }
+    rq.argsRef = lua_ref(L, -1);
+    lua_pop(L, 1);
     g_rq[L] = std::move(rq);
     lua_settop(L, 0);
     return lua_yield(L, 0);
@@ -594,6 +617,8 @@ static int preq_impl(lua_State* L, lua_State* hl)
     g_rq.erase(it);
     if (!alive(rq.orig))
     {
+        if (rq.argsRef > LUA_REFNIL)
+            lua_unref(L, rq.argsRef);
         lua_rawcheckstack(hl, 1);
         lua_pushstring(hl, ("oth: collected"));
         int s = 0;
@@ -604,15 +629,25 @@ static int preq_impl(lua_State* L, lua_State* hl)
         return s;
     }
     lua_settop(L, 0);
-    lua_rawcheckstack(L, (int)rq.args.size() + 2);
+    lua_rawcheckstack(L, rq.argCount + 4);
     luaC_threadbarrier(L);
     setclvalue(L, L->top++, rq.orig);
-    if (rq.nc)
-        L->namecall = rq.nc;
-    for (auto& v : rq.args)
+    if (rq.argsRef > LUA_REFNIL)
     {
-        *L->top = v;
-        ++L->top;
+        lua_getref(L, rq.argsRef);
+        const int tblIdx = lua_gettop(L);
+        if (rq.hasNc)
+        {
+            lua_rawgeti(L, tblIdx, 0);
+            if (lua_type(L, -1) == LUA_TSTRING)
+                L->namecall = tsvalue(luaA_toobject(L, -1));
+            lua_pop(L, 1);
+        }
+        for (int i = 1; i <= rq.argCount; ++i)
+            lua_rawgeti(L, tblIdx, i);
+        lua_remove(L, tblIdx);
+        lua_unref(L, rq.argsRef);
+        rq.argsRef = LUA_NOREF;
     }
     struct PnGuard
     {
@@ -625,7 +660,27 @@ static int preq_impl(lua_State* L, lua_State* hl)
         }
     } pnGuard{L};
     g_pn.insert(L);
-    luaD_call(L, L->top - (int)rq.args.size() - 1, LUA_MULTRET);
+    try
+    {
+        luaD_call(L, L->top - rq.argCount - 1, LUA_MULTRET);
+    }
+    catch (...)
+    {
+        pnGuard.active = false;
+        g_pn.erase(L);
+        std::string errMsg = "oth: call error";
+        if (lua_gettop(L) > 0)
+        {
+            const char* s = lua_tostring(L, -1);
+            if (s && *s)
+                errMsg = s;
+        }
+        hlclean(L, hl);
+        lua_rawcheckstack(L, 2);
+        lua_pushlstring(L, errMsg.data(), errMsg.size());
+        lua_error(L);
+        return -1;
+    }
     if (L->status == LUA_YIELD || L->status == LUA_BREAK || L->status == SCHEDULED_REENTRY)
     {
         pnGuard.active = false;
@@ -633,6 +688,8 @@ static int preq_impl(lua_State* L, lua_State* hl)
     }
     pnGuard.active = false;
     g_pn.erase(L);
+    if (hl->status != LUA_YIELD)
+        return -1;
     expandstacklimit(L, L->top);
     int nr = lua_gettop(L);
     if (nr > 0)
@@ -667,12 +724,34 @@ static int H_impl(lua_State* L)
         auto oi = g_oc.find(self);
         if (oi == g_oc.end() || !oi->second || !alive(oi->second))
             return 0;
+        if (!lua_isyieldable(L))
+        {
+            lua_rawcheckstack(L, na + 2);
+            luaC_threadbarrier(L);
+            setclvalue(L, L->top++, oi->second);
+            lua_insert(L, 1);
+            luaD_callint(L, L->top - na - 1, LUA_MULTRET, 0);
+            return lua_gettop(L);
+        }
         OReq rq;
         rq.orig = oi->second;
-        rq.nc = L->namecall;
-        rq.args.reserve(na);
+        rq.argCount = na;
+        rq.hasNc = (L->namecall != nullptr);
+        lua_rawcheckstack(L, 3);
+        lua_createtable(L, na, rq.hasNc ? 1 : 0);
+        const int tblIdx = lua_gettop(L);
         for (int i = 1; i <= na; ++i)
-            rq.args.push_back(*luaA_toobject(L, i));
+        {
+            lua_pushvalue(L, i);
+            lua_rawseti(L, tblIdx, i);
+        }
+        if (rq.hasNc)
+        {
+            lua_pushlstring(L, L->namecall->data, L->namecall->len);
+            lua_rawseti(L, tblIdx, 0);
+        }
+        rq.argsRef = lua_ref(L, -1);
+        lua_pop(L, 1);
         g_rq[L] = std::move(rq);
         lua_settop(L, 0);
         return lua_yield(L, 0);
@@ -687,7 +766,7 @@ static int H_impl(lua_State* L)
     if (!alive(hp) || !alive(oc))
         return 0;
     TString* snc = L->namecall;
-    if (g_ph.count(L) || L->nCcalls >= 180)
+    if (g_ph.count(L) || L->nCcalls >= 150 || L->baseCcalls >= 150)
     {
         int n = lua_gettop(L);
         lua_rawcheckstack(L, n + 1);
@@ -736,7 +815,8 @@ static int H_impl(lua_State* L)
     lua_settop(L, na);
     lua_rawcheckstack(hl, na + 2);
     opush(hl, hp);
-    lua_xmove(L, hl, na);
+    if (na > 0 && L->top - na >= L->base)
+        lua_xmove(L, hl, na);
     int st = 0;
     try
     {
@@ -1786,6 +1866,9 @@ void register_lib(lua_State* L)
 void ResetLibrary()
 {
     std::lock_guard<std::recursive_mutex> lock(g_othStateMutex);
+    g_othGeneration.fetch_add(1, std::memory_order_acq_rel);
+    g_inTrampoline.store(0, std::memory_order_release);
+    g_trampolineGameThread.store(0, std::memory_order_release);
     s_pg.inv();
     g_hf = nullptr;
     g_oc.clear();

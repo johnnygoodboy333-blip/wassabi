@@ -15,7 +15,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </p>
 
-> **Module version:** `1.8.11`
+> **Module version:** `1.8.23`
 > **Target client:** `0.751.0.7511608` (`version-dad5a61e875c45b3 supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
@@ -237,62 +237,71 @@ The complete registered surface is available at runtime through the API manifest
 
 ### Environment and Execution
 
-- `loadstring`, `getgenv`, `getrenv`, `gettenv`, `getsenv`, `getreg`, `getregistry`
-- `getgc`, `filtergc`, `getthreads`, `getallthreads`, `getloadedmodules`
-- `getinstances`, `getnilinstances`, `getinstancesbyclass`, `getinstancecache`
-- `getactors`, `get_current_actor`, `getactorthreads`, `getactorfromthread`, `getdeletedactors`
-- `run_on_actor`, `run_on_thread`, `create_comm_channel`, `get_comm_channel`
+- `loadstring`, `runbytecode`, `getgenv`, `getrenv`, `gettenv`, `getsenv`, `getmenv`, `getreg`, `getregistry`
+- `getgc`, `filtergc`, `collectgarbage`, `getfilter`, `getthreads`, `getallthreads`, `getloadedmodules`, `getmodules`
+- `getinstances`, `getallinstances`, `getnilinstances`, `getinstancesbyclass`, `getinstancesbytag`, `get_instances_by_tag`, `getinstancecache`, `getservice`
+- `getactors`, `get_current_actor`, `getcurrentactor`, `getactorthreads`, `getactorfromthread`, `getactorfromstate`, `get_actor_from_state`, `getdeletedactors`, `get_deleted_actors`
+- `run_on_actor`, `runonactor`, `run_on_thread`, `runonthread`, `isparallel`, `checkparallel`, `create_comm_channel`, `createcommchannel`, `get_comm_channel`, `getcommchannel`
 - `LuaStateProxy.new`, `getluastate`, `getgamestate`, `getactorstates`
-- `identifyexecutor`, `getexecutorname`, `getexecutorversion`, `getbuildinfo`
-- `getperf`, `getperf_history`, `getfflag`, `setfflag`, `getfpscap`, `setfpscap`
-- `saveinstance`, `saveplace`, `decompile`, `disassemble`
+- `identifyexecutor`, `getexecutorname`, `getexecutorversion`, `getbuildinfo`, `getfingerprint`, `get_process_identifier`
+- `getperf`, `getperf_history`, `getfflag`, `setfflag`, `getfpscap`, `setfpscap`, `calltrace`, `calltracemark`
+- `saveinstance`, `saveplace`, `decompile`, `disassemble`, `createmodule`, `create_toast`, `toast_notification`
 - `queue_on_teleport`, `clear_teleport_queue`
+- `getosinfo`, `getuptime`, `getmemoryusage`, `getscreenresolution`, `getmonotonictime`, `gettimezone`, `getcpucount`, `getmonitorcount`, `getprocessuptime`
+- `formatbytes`, `formatduration`, `deepclone`, `deepfreeze`, `deepequal`, `tablekeys`, `tablevalues`, `tablecount`, `tablemerge`, `tableinvert`, `tableisarray`, `tablecontains`, `tablefind`, `tableflatten`, `tableunique`, `tablechunk`
+- `strtrim`, `strsplit`, `strstartswith`, `strendswith`, `strreplace`, `getwindowtitle`, `setwindowtitle`, `setwindowicon`, `set_capture_excluded`, `is_capture_excluded`, `GetObjects`, `getobjects`, `getobjectreferences`, `getfunctionreferences`, `getcurrentline`, `getuserdatatag`, `getresumethread`
 
-### Closures, Hooks and Scripts
+### Closures, Hooks, Debug and Metatables
 
-- `hookfunction`, `hookmetamethod`, `hookproto`, `restorefunction`, `restoreproto`
-- `newcclosure`, `newlclosure`, `clonefunction`, `getfunctionhash`, `getfunctionbytecode`
-- `checkcaller`, `iscclosure`, `islclosure`, `isexecutorclosure`, `isnewcclosure`
-- `getscriptbytecode`, `getscriptclosure`, `getscriptfromthread`, `getscripts`, `getrunningscripts`, `getcallingscript`
-- `getscriptthread`, `getscriptglobals`, `getsenv`, `getmenv`
-- `islclosure`, `isourthread`, `isexecutorthread`
+- `hookfunction`, `hookfunc`, `replaceclosure`, `hookmetamethod`, `restoremetamethod`, `hookproto`, `restorefunction`, `restorefunc`, `restoreproto`, `isfunctionhooked`, `isprotohooked`
+- `isfunctionprotected`, `is_function_protected`, `isprotectedfunction`, `newcclosure`, `newlclosure`, `wrapclosure`, `clonefunction`, `getfunctionhash`, `getfunctionbytecode`, `getclosureinfo`, `get_closure_info`
+- `checkcaller`, `iscclosure`, `islclosure`, `isexecutorclosure`, `isourclosure`, `checkclosure`, `isexecutorfunction`, `isnewcclosure`, `isccustomcclosure`, `getwrappedoriginal`
+- `compareclosures`, `comparefunctions`, `comparefunction`, `setstackhidden`, `sethiddenstack`, `set_stack_hidden`, `ishiddenstack`, `ishidden`, `isstackhidden`, `is_stack_hidden`, `setname`, `setfenv`
+- `getnamecallmethod`, `setnamecallmethod`, `setreadonly`, `isreadonly`, `iswritable`, `iswriteable`, `getrawmetatable`, `setrawmetatable`, `makereadonly`, `makewriteable`, `makewritable`, `getmetafield`, `hasmetafield`, `hasmetatable`, `isprotected`, `is_protected`
+- `getscriptbytecode`, `dumpstring`, `getscriptclosure`, `getscriptfunction`, `getscriptfromthread`, `getscriptfromfunction`, `get_script_from_function`, `getscripts`, `getrunningscripts`, `getcallingscript`, `getscripthash`, `iscorescript`
+- `getscriptthread`, `getscriptglobals`, `isourthread`, `is_our_thread`, `isexecutorthread`
+- `debug`: `isuntouched`, `setuntouched`, `isvalidlevel`, `validlevel`, `setstack`, `getstack`, `getconstant`, `setconstant`, `getconstants`, `getproto`, `getprotos`, `getupvalue`, `setupvalue`, `getupvalues`, `getinfo`, `setspoofsource`, `getspoofsource`
 
 ### Reflection and Instances
 
-- `getproperties`, `getcallbackvalue`, `setcallbackvalue`
-- `gethiddenproperty`, `gethiddenproperties`, `sethiddenproperty`
-- `isscriptable`, `setscriptable`
+- `getproperties`, `get_properties`, `getcallbackvalue`, `get_callback_value`, `setcallbackvalue`, `set_callback_value`, `getcallbackmember`, `get_callback_member`, `setcallbackmember`, `set_callback_member`, `getcallbackthread`, `get_callback_thread`, `geteventmember`, `get_event_member`
+- `gethiddenproperty`, `get_hidden_property`, `gethiddenprop`, `get_hidden_prop`, `gethiddenproperties`, `get_hidden_properties`, `sethiddenproperty`, `set_hidden_property`, `sethiddenprop`, `set_hidden_prop`
+- `isscriptable`, `is_scriptable`, `setscriptable`, `set_scriptable`, `getpcd`, `getpcdprop`, `getbspval`, `getreferencedby`, `getreferences`, `getattributes`
 - `getthreadidentity`, `setthreadidentity`
-- `getsimulationradius`, `setsimulationradius`, `isnetworkowner`
+- `getsimulationradius`, `setsimulationradius`, `isnetworkowner`, `getspecialinfo`
 - `cloneref`, `clonereference`, `compareinstances`, `gethui`
-- `fireclickdetector`, `firetouchinterest`, `fireproximityprompt`
-- `getcustomasset`, `getrendersteppedlist`
+- `fireclickdetector`, `firetouchinterest`, `fireproximityprompt`, `setproximitypromptduration`, `getproximitypromptduration`
+- `getcustomasset`, `writecustomasset`, `getrendersteppedlist`
 
 ### Signals
 
-- `getconnections`, `getconnection`, `firesignal`, `replicatesignal`
+- `getconnections`, `getfriends`, `get_signal_cons`, `getconnection`, `firesignal`, `cfiresignal`, `c_fire_signal`, `defersignal`, `replicatesignal`
 - `cansignalreplicate`, `getsignalarguments`, `getsignalargumentsinfo`, `getsignalwhitelist`
-- `hooksignal`, `issignalhooked`, `restoresignal`
+- `isluaconnection`, `is_lua_connection`, `isconnectionenabled`, `is_connection_enabled`, `setconnectionenabled`, `set_connection_enabled`, `getconnectionthread`, `get_connection_thread`, `getconnectionfunction`, `get_connection_function`, `iswaitingconnection`, `is_waiting_connection`, `isgamescriptconnection`, `is_game_script_connection`
+- `hooksignal`, `issignalhooked`, `is_signal_hooked`, `restoresignal`
 
-### Drawing and UI
+### Drawing, Input, Console and UI
 
 - `Drawing.new` for `Line`, `Text`, `Circle`, `Square` / `Rectangle`, `Triangle`, `Quad`, `Image`, `Font`, `Shader`
-- `isrenderobj`, `getrenderproperty`, `setrenderproperty`, `cleardrawcache`
+- `createrenderobj`, `createrenderobject`, `isrenderobj`, `isrenderobject`, `is_render_obj`, `getrenderproperty`, `get_render_property`, `getrenderpropvalue`, `setrenderproperty`, `set_render_property`, `cleardrawcache`, `clear_draw_cache`
 - `DrawingImmediate.GetPaint`, `Line`, `Circle`, `FilledCircle`, `Triangle`, `FilledTriangle`, `Rectangle`, `FilledRectangle`, `Quad`, `FilledQuad`, `Text`, `OutlinedText`
 - `DrawFont.Register` with TTF/OTF data, optional glyph ranges and `GetTextBounds`
 - `imgui.create`, `imgui.setvsync` and chained window controls (`Text`, `Button`, `Checkbox`, `SliderFloat`, `SliderInt`, `InputText`, `ColorPicker`, `CollapsingHeader`, `SameLine`, `Separator`, `destroy`)
+- Input & Clipboard: `setclipboard`, `setrbxclipboard`, `getclipboard`, `toclipboard`, `messagebox`, `gethwid`, `isrbxactive`, `isgameactive`, `iswindowactive`, `keypress`, `keyclick`, `keytap`, `keyrelease`, `mouse1click`, `mouse1press`, `mouse1release`, `mouse2click`, `mouse2press`, `mouse2release`, `mousemoverel`, `mousemoveabs`, `mousescroll`, `getmousestate`, `setmousestate`, `iskeydown`, `iskeytoggled`
+- Console: `rconsoleinfo`, `info`, `rconsolewarn`, `rconsoleerr`, `rconsoleerror`, `rconsoleshow`, `rconsolehide`, `rconsoletoggle`, `rconsoletop`, `rconsoleclose`, `rconsolehidden`
 
 ### Data, Filesystem and Network
 
-- `crypt.hash`, `crypt.hmac`, `crypt.encrypt`, `crypt.decrypt`, `crypt.generatebytes`, `crypt.generatekey`, `crypt.random`
-- `base64encode`, `base64decode`, `lz4compress`, `lz4decompress`, `zstdcompress`, `zstddecompress`
+- `crypt.hash`, `crypt.hmac`, `crypt.encrypt`, `crypt.decrypt`, `crypt.generatebytes`, `crypt.generatekey`, `crypt.random`, plus `crypt.vigenere`, `crypt.morse`, `crypt.railfence`, `crypt.binary`, `crypt.rle`, `crypt.hex`, `crypt.url`, `crypt.base64`, `crypt.base32`, `crypt.base85`
+- `base64encode`, `base64decode`, `base64_encode`, `base64_decode`, `base32encode`, `base32decode`, `base85encode`, `base85decode`, `lz4compress`, `lz4decompress`, `zstdcompress`, `zstddecompress`
 - `json.encode`, `json.decode`, `json.decodeSafe`, `json.validate`, `json.format`, `json.minify`, plus helpers and aliases
 - `Regex.new`, `Regex.Escape` / `Regex.escape`, `Match`, `MatchMany`, `Replace`
-- `writefile`, `readfile`, `appendfile`, `delfile`, `isfile`, `listfiles`, `makefolder`, `delfolder`, `dofile`, `loadfile`, `writefileasync`, `readfileasync`, file dialogs
-- `request`, `http_request`, `WebSocket.connect`
+- `writefile`, `readfile`, `appendfile`, `delfile`, `isfile`, `listfiles`, `makefolder`, `delfolder`, `isfolder`, `copyfile`, `movefile`, `renamefile`, `getfilesize`, `getfilemodified`, `ensurefolder`, `getfileextension`, `getfilename`, `getparentfolder`, `isfolderempty`, `truncatefile`, `getfilecount`, `getfiles`, `getfolders`, `readfilelines`, `writefilelines`, `readfilebytes`, `writefilebytes`, `findfiles`, `dofile`, `loadfile`, `runfile`, `runfileasync`, `writefileasync`, `readfileasync`, `appendfileasync`, `loadfileasync`
+- File Dialogs: `openfiledialog`, `openfilesdialog`, `openfolderdialog`, `savefiledialog`
+- `request`, `http_request`, `HttpPost`, `Cookie`, `Fingerprint`, `WebSocket.connect`
 - `net` (opt-in): `net.is_available`, `net.on_send`, `net.on_receive`, `net.send`, `net.receive`, `Packet`, `ChannelId`
-- `raknet` (opt-in): `raknet.send`, `raknet.receive`, `raknet.add_send_hook`, `raknet.add_receive_hook`, `raknet.BitStream`, `raknet.getpacketlog`, `raknet.desync`, `raknet.desyncping`
-- `oth.hook`, `oth.unhook`, `oth.get_original_thread`, `oth.get_root_callback`, `oth.is_hook_thread`
+- `raknet`: `raknet.send`, `raknet.receive`, `raknet.add_send_hook`, `raknet.add_receive_hook`, `raknet.remove_send_hook`, `raknet.remove_receive_hook`, `raknet.removeallsendhooks`, `raknet.removeallreceivehooks`, `raknet.BitStream`, `raknet.getpacketlog`, `raknet.desync`, `raknet.desyncping`, `raknet.status`
+- `oth.hook`, `oth.unhook`, `oth.get_original_thread`, `oth.get_root_callback`, `oth.is_hook_thread`, `checkcallstack`
 
 > The runtime API is intentionally broad. `net` and `raknet` are disabled by default because packet-level hooks carry account risk.
 

@@ -140,7 +140,7 @@ jobs:
         shell: pwsh
         env:
           ORION_SIGNING_KEY: ${{ secrets.ORION_SIGNING_KEY }}
-          ORION_REQUIRE_SIGNING: ${{ steps.check_version.outputs.should_release }}
+          ORION_REQUIRE_SIGNING: ${{ github.repository == 'Orion-Executor/Module' && steps.check_version.outputs.should_release || 'false' }}
         run: |
           python -m pip install --quiet cryptography
           $outDir = "build/bin/x64/Release"

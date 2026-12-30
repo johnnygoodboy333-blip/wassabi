@@ -360,7 +360,7 @@ std::string Execution::CompileScriptTracked(std::string Source, int optimization
                                           "shared", "workspace", "_G",   "_ENV",   nullptr};
 
     Luau::CompileOptions Options;
-    Options.debugLevel = (Source.size() >= 65536) ? 1 : 2;
+    Options.debugLevel = (Source.size() >= 16384) ? 1 : 2;
     Options.optimizationLevel = optimizationLevel;
     Options.mutableGlobals = CommonGlobals;
     Options.vectorLib = "Vector3";

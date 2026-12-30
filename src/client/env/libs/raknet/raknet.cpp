@@ -2068,8 +2068,6 @@ void ResetHook(bool restoreEngineVtables)
     original_vftable_saved = nullptr;
     hooked = false;
     RakPeer_instance = 0;
-    original_raknet_send = nullptr;
-    original_raknet_receive = nullptr;
     if (RbxConn_instance && rbxconn_orig_vftable && CheckMemory(RbxConn_instance) &&
         (restoreEngineVtables || VtablePointsTo(RbxConn_instance, rbxconn_new_vftable)))
     {

@@ -431,8 +431,8 @@ static void DrainExecutionQueue(lua_State* L)
 
     std::vector<std::pair<Execution::ResultCallback, Execution::Result>> Completions;
     Completions.reserve(PendingBytecode.size());
-    const ULONGLONG drainStartMs = GetTickCount64();
-    constexpr ULONGLONG kFrameBudgetMs = 8;
+    const auto drainStart = std::chrono::steady_clock::now();
+    constexpr auto kFrameBudget = std::chrono::milliseconds(8);
     size_t executedBytecode = 0;
     size_t nextBytecodeIdx = 0;
     for (; nextBytecodeIdx < PendingBytecode.size(); ++nextBytecodeIdx)
@@ -440,8 +440,8 @@ static void DrainExecutionQueue(lua_State* L)
         auto& Request = PendingBytecode[nextBytecodeIdx];
         if (Request.Bytecode.empty())
             continue;
-        if (executedBytecode > 0 && Request.Bytecode.size() > 4096 &&
-            (GetTickCount64() - drainStartMs) >= kFrameBudgetMs)
+        if (executedBytecode > 0 && ((executedBytecode & 3) == 0 || Request.Bytecode.size() > 4096) &&
+            (std::chrono::steady_clock::now() - drainStart) >= kFrameBudget)
             break;
         if (!Request.Callback)
         {
@@ -460,7 +460,8 @@ static void DrainExecutionQueue(lua_State* L)
         std::string& Script = PendingSource[nextSourceIdx];
         if (Script.empty())
             continue;
-        if (executedBytecode > 0 && Script.size() > 4096 && (GetTickCount64() - drainStartMs) >= kFrameBudgetMs)
+        if (executedBytecode > 0 && ((executedBytecode & 3) == 0 || Script.size() > 4096) &&
+            (std::chrono::steady_clock::now() - drainStart) >= kFrameBudget)
             break;
         Execution::ExecuteScript(L, std::move(Script));
         ++executedBytecode;
@@ -994,7 +995,9 @@ void Reset(const char* Reason = "unknown")
     // the new state (which faults at luaO_nilobject with 0xC0000005).
     Shared::RobloxPcallRef = LUA_NOREF;
     Shared::RobloxPcallGlobal = nullptr;
+    Shared::LastWaitingHybridScriptsJob = 0;
     Shared::ScriptContext = 0;
+    Shared::HiddenGuiPtr.store(0, std::memory_order_release);
     g_RequireScriptContext = 0;
 
     Websocket::teardown();
@@ -1036,8 +1039,17 @@ void Reset(const char* Reason = "unknown")
             InvokeExecutionCallback(Callback, Cancelled);
     }
     {
-        std::lock_guard<std::mutex> lock(g_ArmedTpMutex);
-        g_ArmedTpScripts.clear();
+        std::vector<std::string> unrun;
+        {
+            std::lock_guard<std::mutex> lock(g_ArmedTpMutex);
+            unrun.swap(g_ArmedTpScripts);
+        }
+        if (!unrun.empty())
+        {
+            std::lock_guard<std::mutex> tpLock(Shared::TeleportQueueMutex);
+            Shared::TeleportQueue.insert(Shared::TeleportQueue.begin(), std::make_move_iterator(unrun.begin()),
+                                         std::make_move_iterator(unrun.end()));
+        }
     }
     {
         std::unique_lock<std::shared_mutex> lock(Shared::ExecutorClosuresMutex);
@@ -1095,10 +1107,11 @@ static void DispatchTeleportQueue()
     }
 
     LOGF("TaskScheduler", "Arming %zu queued teleport script(s) for post-load dispatch", pendingTeleportScripts.size());
-    task_scheduler::RequestExecution(XORSTR("if not game:IsLoaded() then game.Loaded:Wait() end\n"
+    task_scheduler::RequestExecution(XORSTR("local t0 = os.clock()\n"
+                                            "while not game:IsLoaded() and (os.clock() - t0) < 15 do task.wait() end\n"
                                             "local p = game:GetService('Players')\n"
-                                            "local t0 = os.clock()\n"
-                                            "while not p.LocalPlayer and (os.clock() - t0) < 10 do task.wait() end\n"
+                                            "local t1 = os.clock()\n"
+                                            "while not p.LocalPlayer and (os.clock() - t1) < 15 do task.wait() end\n"
                                             "task.wait(0.25)\n"
                                             "if __orion_dispatch_tp then __orion_dispatch_tp() end"));
 }
@@ -1244,6 +1257,7 @@ static bool InitializeGameImpl()
 
     if (!ScriptContext)
         return false;
+    Shared::ScriptContext = ScriptContext;
     InitializationPhase = "native Lua state lookup";
     Health::SetPhase("native Lua state lookup");
     lua_State* MainThread = nullptr;
@@ -1348,6 +1362,9 @@ static bool InitializeGame()
 
 static bool ExecuteGameImpl()
 {
+    if (!Shared::IsInitializedOnGame || !Shared::ExploitThread || !Shared::RobloxState)
+        return false;
+
     g_StepPhase.store("DrainExecutionQueue", std::memory_order_release);
     DrainExecutionQueue(Shared::ExploitThread);
 
@@ -1419,7 +1436,8 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
         g_StepPhase.store("wait_StepHookMutex", std::memory_order_release);
         std::lock_guard<std::mutex> stepLock(g_StepHookMutex);
         const uintptr_t currentDm = task_scheduler::GetDataModel();
-        if (!Shared::JobStepLocked && currentDm && currentDm == Shared::LastDataModel && IsGameLoaded(currentDm))
+        if (!Shared::JobStepLocked && currentDm && currentDm == Shared::LastDataModel && IsGameLoaded(currentDm) &&
+            Job == Shared::LastWaitingHybridScriptsJob && CheckMemory(Job))
         {
             if (!Shared::IsInitializedOnGame)
             {
@@ -1477,7 +1495,8 @@ void task_scheduler::TeleportHandler()
         Health::SetPhase("waiting hybrid job");
         LOGF("TaskScheduler", "Loaded DataModel=%p; waiting for hybrid script job",
              reinterpret_cast<void*>(Shared::LastDataModel));
-        while (!(GameWHSJ = task_scheduler::GetJobByTypeName("WaitingHybridScriptsJob", Shared::LastDataModel)))
+        while (!(GameWHSJ = task_scheduler::GetJobByTypeName("WaitingHybridScriptsJob", Shared::LastDataModel)) ||
+               !task_scheduler::GetScriptContext(Shared::LastDataModel))
         {
             beat();
             if (task_scheduler::GetDataModel() != Shared::LastDataModel || !IsGameLoaded(Shared::LastDataModel))
@@ -1563,7 +1582,9 @@ void task_scheduler::TeleportHandler()
             beat();
             uintptr_t currentDatamodel = task_scheduler::GetDataModel();
 
-            if (currentDatamodel != Shared::LastDataModel || !IsGameLoaded(currentDatamodel))
+            if (currentDatamodel != Shared::LastDataModel || !IsGameLoaded(currentDatamodel) ||
+                !CheckMemory(Shared::LastWaitingHybridScriptsJob) ||
+                (Shared::ScriptContext && !CheckMemory(Shared::ScriptContext)))
             {
                 LOGF("TaskScheduler", "DataModel changed/left (old=%p new=%p); resetting",
                      reinterpret_cast<void*>(Shared::LastDataModel), reinterpret_cast<void*>(currentDatamodel));
@@ -1576,7 +1597,7 @@ void task_scheduler::TeleportHandler()
                 break;
             }
 
-            Sleep(10);
+            Sleep(5);
         }
     }
 }

@@ -516,21 +516,16 @@ int Input::mousescroll(lua_State* L)
     BringClientForeground(hwnd);
     EnsureCursorInClient(hwnd);
 
-    // A real wheel injection is what UserInputService reacts to; the window
-    // message is only kept as a mirror for handlers that read wParam.
     INPUT in{};
     in.type = INPUT_MOUSE;
-    in.mi.mouseData = static_cast<DWORD>(delta * WHEEL_DELTA);
+    in.mi.mouseData = static_cast<DWORD>(delta);
     in.mi.dwFlags = MOUSEEVENTF_WHEEL;
-    SendInput(1, &in, sizeof(INPUT));
-
-    // Mirror the message for handlers that read wParam: the injected wheel only
-    // updates the input queue, and window-proc based code never sees it.
-    POINT cursor{};
-    GetCursorPos(&cursor); // screen coordinates for WM_MOUSEWHEEL
-
-    PostMessageA(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta * WHEEL_DELTA)),
-                 MAKELPARAM(cursor.x, cursor.y));
+    if (SendInput(1, &in, sizeof(INPUT)) == 0)
+    {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        PostMessageA(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), MAKELPARAM(cursor.x, cursor.y));
+    }
     return 0;
 }
 
