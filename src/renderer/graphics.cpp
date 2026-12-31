@@ -3,6 +3,7 @@
 #include "client/env/libs/drawing/drawing.hpp"
 #include "client/env/libs/drawing/helpers/immediate.hpp"
 #include "client/env/libs/luaui/luaui.hpp"
+#include "core/diagnostics/frame_perf.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/scheduler/scheduler.hpp"
@@ -1350,6 +1351,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         return graphics->org_present(swapchain, sync, flags);
     }
 
+    static FramePerf::Section s_presentPerf("Present hook (ImGui frame, excludes the game Present)");
+    const uint64_t presentPerfStart = FramePerf::Now();
     static std::once_flag imgui_init;
     // The whole ImGui frame reads the font atlas (NewFrame, text draw commands,
     // texture upload); DrawFont.Register mutates it under the exclusive side.
@@ -1686,6 +1689,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     const int vsync_override = vsync_override_value();
     if (vsync_override >= 0)
         sync = static_cast<UINT>(vsync_override);
+    s_presentPerf.Add(presentPerfStart);
     return graphics->org_present(swapchain, sync, flags);
 }
 

@@ -222,6 +222,7 @@
     <ClInclude Include="src\client\env\yielding\yielding.hpp" />
     <ClInclude Include="src\core\autoexec\autoexec.hpp" />
     <ClInclude Include="src\core\communication\communication.hpp" />
+    <ClInclude Include="src\core\diagnostics\frame_perf.hpp" />
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp" />
     <ClInclude Include="src\core\diagnostics\health.hpp" />
     <ClInclude Include="src\core\decompiler\tovek.hpp" />

@@ -19,6 +19,7 @@
 #include "client/env/yielding/yielding.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/health.hpp"
+#include "core/diagnostics/frame_perf.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
 #include "core/features/feature_gates.hpp"
@@ -1519,7 +1520,10 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
             else if (tpState == Shared::TeleportState::Ready &&
                      Shared::IsInitializedOnGame.load(std::memory_order_acquire))
             {
+                static FramePerf::Section s_stepPerf("Scheduler step (script dispatch on the game thread)");
+                const uint64_t stepPerfStart = FramePerf::Now();
                 ExecuteGame();
+                s_stepPerf.Add(stepPerfStart);
             }
         }
         Health::Heartbeat("Scheduler");
