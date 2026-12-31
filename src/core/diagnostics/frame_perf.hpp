@@ -2,11 +2,11 @@
 // Lightweight per-section frame timing. Each section is fed from a single thread, so no locking.
 // Once per 10 s window a section writes one line to the log, but only when the section was
 // noticeably expensive (average above 0.5 ms or a single frame above 8 ms).
+#include "core/diagnostics/log.hpp"
+
 #include <windows.h>
 
 #include <cstdint>
-
-#include "core/diagnostics/log.hpp"
 
 namespace FramePerf
 {
