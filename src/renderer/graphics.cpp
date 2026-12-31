@@ -1314,6 +1314,13 @@ void init_stars()
 }
 } // namespace
 
+namespace
+{
+// The splash runs on wall-clock time and keeps the Present hook out of its idle fast path
+// until it has finished, so it can neither stall nor resume later when the UI opens.
+bool g_splash_done = false;
+} // namespace
+
 HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* swapchain, UINT sync, UINT flags)
 {
     // Toast layout reads this even when the internal main panel never opens.
@@ -1341,8 +1348,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     const bool drawing_active = Drawing::HasActiveWork();
     const bool immediate_active = DrawingImmediate::HasOverlayCommands();
     const bool script_input_active = Shared::AnyUserScriptRequested.load(std::memory_order_acquire);
+    const bool splash_active = !g_splash_done && internal_ui_enabled && !module::core::graphics::ui::IsExternalUIMode();
     if (!main_panel_active && !persistent_overlay && !lua_windows && !notifications_active && !fps_overlay_active &&
-        !drawing_active && !immediate_active && !script_input_active)
+        !drawing_active && !immediate_active && !script_input_active && !splash_active)
     {
         ui::c_ui::backdrop_blur_texture = nullptr;
         const int vsync_override = vsync_override_value();
@@ -1504,24 +1512,23 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         constexpr float kFadeIn = 0.40f;
         constexpr float kFadeOut = 1.00f;
 
-        static bool splashDone = false;
-        static double splashStart = -1.0;
+        static ULONGLONG splashStartTick = 0;
 
-        if (!splashDone)
+        if (!g_splash_done)
         {
-            if (splashStart < 0.0)
+            if (splashStartTick == 0)
             {
-                splashStart = ImGui::GetTime();
+                splashStartTick = GetTickCount64();
                 if (!s_stars_init)
                     init_stars();
                 entry_audio_start();
             }
 
-            const float elapsed = static_cast<float>(ImGui::GetTime() - splashStart);
+            const float elapsed = static_cast<float>(GetTickCount64() - splashStartTick) / 1000.0f;
 
             if (elapsed >= kDuration)
             {
-                splashDone = true;
+                g_splash_done = true;
                 entry_audio_stop();
             }
             else

@@ -216,7 +216,6 @@ void MainThread(HMODULE hModule)
     module::core::graphics::graphics->initialize();
     Health::SetComponent("Graphics", module::core::graphics::graphics->is_initialized,
                          module::core::graphics::graphics->is_initialized ? "initialized" : "swapchain not ready");
-    module::core::graphics::ui::c_ui::queue_toast("SherSploitt", "Welcome to SherSploitt");
 }
 
 // Called by the emulator (see orion::emu_api::ATTACH_EXPORT) on its loader
